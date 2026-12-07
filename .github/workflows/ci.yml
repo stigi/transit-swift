@@ -16,7 +16,7 @@ jobs:
     name: Tests (macOS)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: swift --version
       - name: Build (including the performance tests, so they keep compiling)
         run: swift build --build-tests
@@ -33,7 +33,7 @@ jobs:
         # 5.9 is the oldest version Package.swift allows.
         swift: ['5.9', '6.0', 'latest']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: swift --version
       - name: Build
         run: swift build --build-tests
@@ -46,10 +46,10 @@ jobs:
     container: swift:latest
     steps:
       # bin/verify expects transit-format checked out next to this repository.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: transit-swift
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: cognitect/transit-format
           path: transit-format
@@ -59,7 +59,7 @@ jobs:
           apt-get install -y -q --no-install-recommends openjdk-21-jre-headless curl
           curl -fsSL -o /tmp/clojure-install.sh https://github.com/clojure/brew-install/releases/latest/download/linux-install.sh
           bash /tmp/clojure-install.sh
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.m2/repository
           key: m2-${{ hashFiles('transit-swift/bin/verify') }}
@@ -75,7 +75,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
