@@ -234,3 +234,13 @@ Sources/Transit/
 Sources/transit-roundtrip  stdin→stdout roundtrip tool for bin/verify
 Tests/Exemplars            copy of transit-format's examples/0.8
 ```
+
+## License
+
+MIT; see [LICENSE](LICENSE).
+
+The test files in `Tests/Exemplars` are copied from
+[transit-format](https://github.com/cognitect/transit-format), © 2014
+Cognitect Inc, and are licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); see
+[Tests/Exemplars/LICENSE](Tests/Exemplars/LICENSE).

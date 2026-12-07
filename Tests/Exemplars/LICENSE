@@ -1,0 +1,9 @@
+The files in this directory are copied unmodified from the Transit format
+specification, https://github.com/cognitect/transit-format (examples/0.8).
+
+Copyright © 2014 Cognitect Inc
+
+They are licensed under the Creative Commons Attribution-ShareAlike 4.0
+International License: https://creativecommons.org/licenses/by-sa/4.0/
+
+The MIT license in the repository root does not apply to these files.
