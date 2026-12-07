@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-macos:
+    name: Tests (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - name: Build (including the performance tests, so they keep compiling)
+        run: swift build --build-tests
+      - name: Test
+        run: swift test --skip-build --filter TransitTests
+
+  test-linux:
+    name: Tests (Linux, Swift ${{ matrix.swift }})
+    runs-on: ubuntu-latest
+    container: swift:${{ matrix.swift }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 5.9 is the oldest version Package.swift allows.
+        swift: ['5.9', '6.0', 'latest']
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - name: Build
+        run: swift build --build-tests
+      - name: Test
+        run: swift test --skip-build --filter TransitTests
+
+  verify:
+    name: transit-format verifier
+    runs-on: ubuntu-latest
+    container: swift:latest
+    steps:
+      # bin/verify expects transit-format checked out next to this repository.
+      - uses: actions/checkout@v4
+        with:
+          path: transit-swift
+      - uses: actions/checkout@v4
+        with:
+          repository: cognitect/transit-format
+          path: transit-format
+      - name: Install Java and the Clojure CLI
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends openjdk-21-jre-headless curl
+          curl -fsSL -o /tmp/clojure-install.sh https://github.com/clojure/brew-install/releases/latest/download/linux-install.sh
+          bash /tmp/clojure-install.sh
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ hashFiles('transit-swift/bin/verify') }}
+      - name: Verify json, json-verbose and msgpack
+        run: transit-swift/bin/verify
+
+  release:
+    name: GitHub release
+    # A pushed version tag becomes a release once every check above passes.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [test-macos, test-linux, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+          else
+            # The annotated tag's message becomes the release notes.
+            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+            git tag -l --format='%(contents)' "$TAG" > notes.md
+            flags=""
+            case "$TAG" in 0.*|v0.*|*-*) flags="--prerelease" ;; esac
+            gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag $flags
+          fi

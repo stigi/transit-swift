@@ -155,10 +155,17 @@ struct ValueGenerator {
         }
     }
 
+    // Spelled out with explicit types: the literal form takes Swift 6.0 too long to type-check.
+    private static let edgeInts: [Int64] = {
+        let p53: Int64 = 1 << 53
+        let p31: Int64 = 1 << 31
+        return [Int64.max, Int64.min, p53, -p53, p53 - 1, p31, -p31 - 1]
+    }()
+
     private mutating func interestingInt() -> Int64 {
         switch int(5) {
         case 0: return Int64(int(300)) - 150
-        case 1: return [Int64.max, .min, 1 << 53, -(1 << 53), (1 << 53) - 1, 1 << 31, -(1 << 31) - 1][int(7)]
+        case 1: return Self.edgeInts[int(Self.edgeInts.count)]
         default: return Int64(bitPattern: rng.next()) >> int(64)
         }
     }

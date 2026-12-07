@@ -1,11 +1,30 @@
 # transit-swift
 
+[![CI](https://github.com/stigi/transit-swift/actions/workflows/ci.yml/badge.svg)](https://github.com/stigi/transit-swift/actions/workflows/ci.yml)
+
 A Swift implementation of [Transit](https://github.com/cognitect/transit-format)
-0.8 for iOS, macOS, tvOS and watchOS. It reads and writes all three encodings:
-JSON, JSON-Verbose and MessagePack.
+0.8 for iOS, macOS, tvOS, watchOS and Linux. It reads and writes all three
+encodings: JSON, JSON-Verbose and MessagePack.
 
 It has no dependencies beyond Foundation and passes transit-format's own
 verifier, the harness used to test the official implementations.
+
+## Installation
+
+Add the package to `Package.swift` (Swift 5.9 or later):
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/stigi/transit-swift.git", from: "0.1.0"),
+],
+targets: [
+    .target(name: "MyApp", dependencies: [
+        .product(name: "Transit", package: "transit-swift"),
+    ]),
+]
+```
+
+In Xcode, use File › Add Package Dependencies… with the same URL.
 
 ## Usage
 
@@ -181,6 +200,10 @@ bin/verify                                                      # transit-format
 the same way the official libraries are tested. It needs `../transit-format`
 and the Clojure CLI, but not Maven. Current result: every exemplar, every
 corner case and 300 generated forms roundtrip in json, json-verbose and msgpack.
+
+CI runs the functional tests on macOS and on Linux (Swift 5.9, 6.0 and the
+latest release), and runs `bin/verify`, which fails the build on any failed
+roundtrip.
 
 ### Performance
 
