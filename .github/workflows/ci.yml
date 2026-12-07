@@ -84,9 +84,10 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists."
           else
-            # The annotated tag's message becomes the release notes.
+            # The annotated tag's message, without its subject line and
+            # signature, becomes the release notes.
             git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
-            git tag -l --format='%(contents)' "$TAG" > notes.md
+            git tag -l --format='%(contents:body)' "$TAG" > notes.md
             flags=""
             case "$TAG" in 0.*|v0.*|*-*) flags="--prerelease" ;; esac
             gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag $flags
