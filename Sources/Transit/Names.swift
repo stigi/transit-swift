@@ -16,6 +16,13 @@ public struct Keyword: Hashable, Sendable, RawRepresentable, ExpressibleByString
     private let storage: KeywordStorage
 
     public init(_ rawValue: String) { storage = KeywordTable.shared.intern(rawValue) }
+    private init(storage: KeywordStorage) { self.storage = storage }
+
+    /// The keyword for `rawValue` if one exists right now, without creating it.
+    /// A keyword that does not exist cannot be a key in any map.
+    static func existing(_ rawValue: String) -> Keyword? {
+        KeywordTable.shared.existing(rawValue).map(Keyword.init(storage:))
+    }
     public init(rawValue: String) { self.init(rawValue) }
     public init(stringLiteral value: String) { self.init(value) }
     public init(namespace: String?, name: String) {
@@ -186,6 +193,12 @@ final class KeywordTable: @unchecked Sendable {
         let storage = KeywordStorage(rawValue)
         entries[rawValue] = Entry(storage: storage)
         return storage
+    }
+
+    func existing(_ rawValue: String) -> KeywordStorage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[rawValue]?.storage
     }
 
     func release(_ rawValue: String) {

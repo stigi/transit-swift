@@ -97,6 +97,32 @@ extension TransitValue: Hashable {
 extension TransitValue {
     public var isNull: Bool { if case .null = self { return true }; return false }
 
+    /// The Transit type, for error messages: "a keyword", "a map", ...
+    var kindName: String {
+        switch self {
+        case .null: return "null"
+        case .bool: return "a boolean"
+        case .int: return "an integer"
+        case .double: return "a float"
+        case .string: return "a string"
+        case .bytes: return "bytes"
+        case .array: return "an array"
+        case .map: return "a map"
+        case .keyword: return "a keyword"
+        case .symbol: return "a symbol"
+        case .bigInt: return "a big integer"
+        case .bigDecimal: return "a big decimal"
+        case .date: return "a point in time"
+        case .uuid: return "a UUID"
+        case .uri: return "a URI"
+        case .char: return "a character"
+        case .list: return "a list"
+        case .set: return "a set"
+        case .link: return "a link"
+        case let .tagged(t): return "a value tagged \(t.tag)"
+        }
+    }
+
     public var boolValue: Bool? { if case let .bool(v) = self { return v }; return nil }
 
     /// The value as an `Int64`, for `.int` and for `.bigInt` values that fit.

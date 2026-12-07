@@ -69,6 +69,35 @@ try Keyword(validating: "1st")         // throws TransitError.invalidKeyword
 let tags = try reader.read([Keyword].self, from: data)
 ```
 
+### Codable
+
+`TransitEncoder` and `TransitDecoder` work with any `Codable` type:
+
+```swift
+struct Todo: Codable {
+    var id: UUID
+    var title: String
+    var dueDate: Date?
+    var tags: Set<Keyword>
+}
+
+let data = try TransitEncoder(keyEncodingStrategy: .kebabCaseKeyword).encode(todo)
+// ["^ ","~:id","~u5a2cbea3-...","~:title","Buy milk","~:tags",["~#set",["~:errand"]]]
+let todo = try TransitDecoder(keyDecodingStrategy: .kebabCase).decode(Todo.self, from: data)
+```
+
+- Properties become keyword keys by default (`:dueDate`); `.kebabCaseKeyword`
+  writes `:due-date`, as Clojure code expects, and `.string` writes strings.
+- `Date`, `UUID`, `Data`, `URL`, `Decimal`, `Set` and the library's own types
+  are written as their Transit types, not through their `Codable` form.
+  `Dictionary` becomes a map whose keys keep their type: `[UUID: String]`
+  has UUID keys, and `[String: Int]` has string keys.
+- The decoder accepts keywords or strings as property keys, keywords for
+  `String` (so `enum Status: String, Codable` reads `:active`), lists and
+  sets for arrays, and integers for floating-point numbers.
+- `TransitValue`, `Link` and `TaggedValue` can be properties, so a struct can
+  carry parts it doesn't model.
+
 ### Extension types
 
 When a value has a tag with no read handler, the reader returns it as
@@ -126,7 +155,7 @@ swift test -c release --filter TransitPerformanceTests          # performance, o
 bin/verify                                                      # transit-format's verifier
 ```
 
-`Tests/TransitTests` contains 117 tests:
+`Tests/TransitTests` contains 135 tests:
 
 - **Exemplars** (`ExemplarTests`): all 67 files from `transit-format/examples/0.8/simple` in all three encodings,
   checked against values rebuilt independently from `exemplar.clj`. Also roundtrip,
@@ -138,6 +167,8 @@ bin/verify                                                      # transit-format
   big numbers, keywords, and the convertible protocols.
 - **Names** (`NameTests`): keyword and symbol validation in the reader and writer, decoding, and
   interning, including concurrent interning and release.
+- **Codable** (`CodableTests`): roundtrips in every format and key strategy, the Transit types
+  each Swift type becomes, Clojure-shaped input, coding paths in errors, inheritance, and `userInfo`.
 - **Generative** (`GenerativeTests`): thousands of random values covering every case, roundtripped through
   every format and converted between them, plus a fuzz test that corrupts valid encodings.
 
@@ -167,6 +198,18 @@ strings    msgpack        1.3M       613       788
 (MB/s. `records` holds 5,000 typical API records with keyword keys, UUIDs,
 dates and sets.)
 
+`testCodableThroughputReport` compares the Codable bridge with Foundation's
+`JSONEncoder` and `JSONDecoder` on the same 5,000 records as structs
+(thousand records/s):
+
+```
+coder                          size    encode    decode
+TransitEncoder json           1028K       295       283
+TransitEncoder jsonVerbose    1366K       290       210
+TransitEncoder msgpack         695K       335       339
+JSONEncoder (Foundation)      1099K       379       390
+```
+
 ## Layout
 
 ```
@@ -182,6 +225,7 @@ Sources/Transit/
   Cache.swift              cache codes, read and write caches
   TransitDate.swift        millisecond and RFC 3339 date conversion
   Convertible.swift        TransitValueConvertible / TransitValueDecodable
+  Codable.swift            TransitEncoder / TransitDecoder
 Sources/transit-roundtrip  stdin→stdout roundtrip tool for bin/verify
 Tests/Exemplars            copy of transit-format's examples/0.8
 ```
