@@ -1,0 +1,17 @@
+#!/bin/bash
+# Runs transit-format's verifier (the one used for the official
+# implementations) against this codec: exemplar files, corner cases and
+# generated EDN, in json, json-verbose and msgpack.
+#
+# Expects transit-format checked out next to this repository
+# (../transit-format) and the Clojure CLI on the PATH. Maven is not needed.
+set -e
+here="$(cd "$(dirname "$0")/.." && pwd)"
+swift build -c release --product transit-roundtrip --package-path "$here" >&2
+cd "$here/../transit-format"
+exec clojure -Sdeps '{:paths ["src"]
+                     :deps {org.clojure/clojure {:mvn/version "1.12.4"}
+                            com.cognitect/transit-clj {:mvn/version "1.1.347"}
+                            org.clojure/data.generators {:mvn/version "1.1.1"}
+                            commons-codec/commons-codec {:mvn/version "1.21.0"}}}' \
+  -M "$here/bin/verify.clj"

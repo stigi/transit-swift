@@ -1,0 +1,8 @@
+#!/bin/bash
+# Entry point for transit-format's bin/verify: ../transit-swift/bin/roundtrip <encoding>
+set -e
+cd "$(dirname "$0")/.."
+if [ ! -x .build/release/transit-roundtrip ]; then
+  swift build -c release --product transit-roundtrip >&2
+fi
+exec .build/release/transit-roundtrip "$@"

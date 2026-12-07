@@ -1,0 +1,166 @@
+# transit-swift
+
+A Swift implementation of [Transit](https://github.com/cognitect/transit-format)
+0.8 for iOS, macOS, tvOS and watchOS. It reads and writes all three encodings:
+JSON, JSON-Verbose and MessagePack.
+
+It has no dependencies beyond Foundation and passes transit-format's own
+verifier, the harness used to test the official implementations.
+
+## Usage
+
+```swift
+import Transit
+
+// Writing
+let todo: TransitValue = [
+    .keyword("todo/title"): "Buy milk",
+    .keyword("todo/done"): false,
+    .keyword("todo/tags"): .set([.keyword("errand")]),
+    .keyword("todo/due"): .date(Date()),
+]
+let data = try TransitWriter(format: .json).write(todo)
+// ["^ ","~:todo/title","Buy milk","~:todo/done",false,...]
+
+// Reading
+let value = try TransitReader(format: .json).read(data)
+value[keyword: "todo/title"]?.stringValue   // "Buy milk"
+value[keyword: "todo/tags"]?.setValue       // [:errand]
+```
+
+Set the HTTP `Accept` and `Content-Type` headers with `TransitFormat.mimeType`.
+
+### Values
+
+`TransitValue` is an enum with one case per Transit type:
+
+| Transit | Case | Swift payload |
+|---|---|---|
+| null, boolean, integer, float, string, bytes | `.null` `.bool` `.int` `.double` `.string` `.bytes` | `Bool`, `Int64`, `Double`, `String`, `Data` |
+| array, map | `.array` `.map` | `[TransitValue]`, `[TransitValue: TransitValue]` |
+| keyword, symbol | `.keyword` `.symbol` | `Keyword`, `Symbol` (with `namespace` and `name`) |
+| big integer, big decimal | `.bigInt` `.bigDecimal` | `BigInt`, `BigDecimal` (exact decimal strings) |
+| point in time | `.date` | `Date`, with millisecond precision |
+| uuid, uri, char | `.uuid` `.uri` `.char` | `UUID`, `TransitURI`, `Character` |
+| list, set | `.list` `.set` | `[TransitValue]`, `Set<TransitValue>` |
+| link | `.link` | `Link` |
+| anything else | `.tagged` | `TaggedValue(tag:rep:)` |
+
+Values are `Hashable` and `Sendable`, and can be written as literals.
+Integers that don't fit in `Int64`, such as `~i` strings or large JSON
+numbers, are read as `.bigInt`. `NaN` equals `NaN`, so values that contain
+it can be compared and used as dictionary keys.
+
+### Extension types
+
+When a value has a tag with no read handler, the reader returns it as
+`.tagged`. Writing it back produces the same Transit, so unknown data
+survives a roundtrip. To write your own types, conform them to
+`TransitValueConvertible`. To read them back, conform to
+`TransitValueDecodable`, or register a read handler:
+
+```swift
+struct Point: TransitValueConvertible, TransitValueDecodable {
+    var x, y: Int64
+    var transitValue: TransitValue { .tagged(TaggedValue(tag: "point", rep: [.int(x), .int(y)])) }
+    init(transitValue v: TransitValue) throws { ... }
+}
+
+try TransitWriter().write([Point(x: 1, y: 2)])            // [["~#point",[1,2]]]
+try TransitReader().read([Point].self, from: data)
+
+// Or convert while reading:
+let reader = TransitReader(handlers: ["point": { rep in ... }])
+```
+
+A tag of one character with a string rep is written in string form
+(`"~Xrep"`). Any other tag is written as `["~#tag", rep]`.
+
+### Streams
+
+`writeAll` and `readAll` handle a series of top-level values. `readPrefix`
+decodes the first value in a buffer and reports how many bytes it used. If
+the buffer holds only part of a value, it throws `.unexpectedEndOfInput`,
+so you can read values from a socket as they arrive.
+
+## How it works
+
+- **No intermediate tree.** Each reader is a byte-level parser that decodes
+  Transit as it goes: cache codes, tags and escapes are resolved directly on
+  UTF-8 bytes, and Swift `String`s are only created for actual values.
+- **Matches the reference output.** Caching follows the specification,
+  doubles are formatted like Java's `Double.toString`, and MessagePack integer
+  map keys are written natively. For every exemplar without unordered
+  collections, the output is byte-for-byte what transit-java writes.
+- **Safe on hostile input.** Nesting depth is limited (`maxDepth`, default
+  512). Sizes declared in MessagePack headers are checked against the input
+  before memory is reserved. Malformed input throws `TransitError` and never
+  crashes, which the fuzz test checks on thousands of corrupted encodings.
+- **Thread-safe.** Readers and writers are immutable value types. Each
+  top-level value gets a fresh cache.
+
+## Tests
+
+```sh
+swift test                                                      # everything (debug)
+swift test --filter TransitTests                                # functional tests only
+swift test -c release --filter TransitPerformanceTests          # performance, optimized
+bin/verify                                                      # transit-format's verifier
+```
+
+`Tests/TransitTests` contains 103 tests:
+
+- **Exemplars** (`ExemplarTests`): all 67 files from `transit-format/examples/0.8/simple` in all three encodings,
+  checked against values rebuilt independently from `exemplar.clj`. Also roundtrip,
+  cross-format conversion, byte-exact output against transit-java, and the 53 KB real-world `example.json`.
+- **Writer and reader** (`WriterTests`, `ReaderTests`, `MessagePackTests`): quoting, escaping, the 2^53 limit,
+  map key forms, cmap, cache codes and the rollover at 1,936 entries, handlers, unknown tags, streaming,
+  integer widths and header sizes, and malformed input.
+- **Support** (`SupportTests`): cache codes, RFC 3339 dates (checked against `ISO8601DateFormatter`),
+  big numbers, keywords, and the convertible protocols.
+- **Generative** (`GenerativeTests`): thousands of random values covering every case, roundtripped through
+  every format and converted between them, plus a fuzz test that corrupts valid encodings.
+
+`bin/verify` runs transit-format's `transit.verify` through `bin/roundtrip`,
+the same way the official libraries are tested. It needs `../transit-format`
+and the Clojure CLI, but not Maven. Current result: every exemplar, every
+corner case and 300 generated forms roundtrip in json, json-verbose and msgpack.
+
+### Performance
+
+`testThroughputReport` prints this table. Numbers below are from an Apple
+Silicon Mac in release mode; `JSONSerialization` parses the same bytes
+without any Transit decoding, for reference.
+
+```
+data set   format        size      read     write   JSONSerialization
+example    json            53K       128       182                 200
+example    msgpack         34K       127       136
+records    json           1.0M       118       176                 184
+records    msgpack        695K       120       178
+numbers    json           3.3M       318       152                 225
+numbers    msgpack        1.6M       393       691
+strings    json           1.5M       437       570                 224
+strings    msgpack        1.3M       613       788
+```
+
+(MB/s. `records` holds 5,000 typical API records with keyword keys, UUIDs,
+dates and sets.)
+
+## Layout
+
+```
+Sources/Transit/
+  TransitValue.swift       the value enum: equality, accessors, literals
+  Types.swift              Keyword, Symbol, BigInt, BigDecimal, TransitURI, Link, TaggedValue
+  Writer.swift             TransitWriter and the write flow (Marshaler)
+  Emitters.swift           JSON and MessagePack output, double formatting
+  Reader.swift             TransitReader and the read flow (tags, handlers)
+  JSONParser.swift         streaming JSON parser
+  MessagePackParser.swift  streaming MessagePack parser
+  Cache.swift              cache codes, read and write caches
+  TransitDate.swift        millisecond and RFC 3339 date conversion
+  Convertible.swift        TransitValueConvertible / TransitValueDecodable
+Sources/transit-roundtrip  stdin→stdout roundtrip tool for bin/verify
+Tests/Exemplars            copy of transit-format's examples/0.8
+```
