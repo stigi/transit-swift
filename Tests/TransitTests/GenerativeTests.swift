@@ -128,7 +128,7 @@ struct ValueGenerator {
 
     mutating func composite(depth: Int) -> TransitValue {
         let count = int(6)
-        switch int(7) {
+        switch int(8) {
         case 0: return .array((0..<count).map { _ in value(depth: depth) })
         case 1: return .list((0..<count).map { _ in value(depth: depth) })
         case 2: return .set(Set((0..<count).map { _ in value(depth: depth) }))
@@ -146,8 +146,12 @@ struct ValueGenerator {
             return .link(Link(href: TransitURI("http://x/\(name())"), rel: name(),
                               name: bool() ? name() : nil, prompt: bool() ? string() : nil,
                               render: bool() ? .image : nil))
+        case 6:
+            // Clojure writes ratios in lowest terms; random big components need not be.
+            return .ratio(Ratio(numerator: BigInt((bool() ? "-" : "") + String(rng.next()) + String(rng.next()))!,
+                                denominator: BigInt(1 + rng.next() % 1_000_000))!)
         default:
-            return .tagged(TaggedValue(tag: ["point", "my/tag", "ratio", "Z"][int(4)], rep: value(depth: depth)))
+            return .tagged(TaggedValue(tag: ["point", "my/tag", "q", "Z"][int(4)], rep: value(depth: depth)))
         }
     }
 

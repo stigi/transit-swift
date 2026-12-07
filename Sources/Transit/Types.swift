@@ -6,7 +6,7 @@ import Foundation
 /// canonical decimal string. Use ``int64Value`` when it fits.
 public struct BigInt: Hashable, Sendable, CustomStringConvertible {
     /// Canonical decimal representation: optional `-`, no leading zeros.
-    public let description: String
+    public private(set) var description: String
 
     /// Parses a decimal integer such as `"-123"` or `"+0042"`.
     public init?(_ string: String) {
@@ -31,6 +31,17 @@ public struct BigInt: Hashable, Sendable, CustomStringConvertible {
 
     public var int64Value: Int64? { Int64(description) }
     public var isNegative: Bool { description.hasPrefix("-") }
+
+    /// The same magnitude with the opposite sign.
+    public var negated: BigInt {
+        var copy = self
+        if isNegative {
+            copy.description = String(description.dropFirst())
+        } else if description != "0" {
+            copy.description = "-" + description
+        }
+        return copy
+    }
 }
 
 /// An arbitrary-precision decimal (tag `f`), kept as its decimal string.
@@ -73,6 +84,63 @@ public struct BigDecimal: Hashable, Sendable, CustomStringConvertible {
         }
         return c == nil
     }
+}
+
+/// A ratio of two integers (tag `ratio`), as Clojure writes its ratios:
+/// `1/3` is `["~#ratio",["~n1","~n3"]]`.
+///
+/// The denominator is always positive: the sign is kept on the numerator.
+/// Otherwise the components are kept as given, so `2/4` and `1/2` are
+/// different values, as `1.50` and `1.5` are for ``BigDecimal``. Clojure
+/// always writes ratios in lowest terms, and ``init(_:_:)`` reduces too.
+public struct Ratio: Hashable, Sendable, CustomStringConvertible {
+    public let numerator: BigInt
+    /// Always positive.
+    public let denominator: BigInt
+
+    /// A ratio with these components, or nil when `denominator` is zero.
+    /// A negative denominator moves its sign to the numerator.
+    public init?(numerator: BigInt, denominator: BigInt) {
+        guard denominator.description != "0" else { return nil }
+        if denominator.isNegative {
+            self.numerator = numerator.negated
+            self.denominator = denominator.negated
+        } else {
+            self.numerator = numerator
+            self.denominator = denominator
+        }
+    }
+
+    /// `numerator/denominator` in lowest terms, or nil when `denominator` is zero.
+    public init?(_ numerator: Int64, _ denominator: Int64) {
+        guard denominator != 0 else { return nil }
+        var a = numerator.magnitude
+        var b = denominator.magnitude
+        var x = a, y = b
+        while y != 0 { (x, y) = (y, x % y) }
+        a /= x
+        b /= x
+        let negative = a != 0 && (numerator < 0) != (denominator < 0)
+        self.numerator = BigInt((negative ? "-" : "") + String(a))!
+        self.denominator = BigInt(b)
+    }
+
+    /// The nearest `Double`; very large components lose precision.
+    public var doubleValue: Double {
+        Double(numerator.description)! / Double(denominator.description)!
+    }
+
+    /// The quotient as a `Decimal`, which holds 38 significant digits.
+    public var decimalValue: Decimal? {
+        let posix = Locale(identifier: "en_US_POSIX")
+        guard let n = Decimal(string: numerator.description, locale: posix),
+              let d = Decimal(string: denominator.description, locale: posix)
+        else { return nil }
+        return n / d
+    }
+
+    /// `1/3`, as Clojure prints it.
+    public var description: String { "\(numerator)/\(denominator)" }
 }
 
 /// A URI (tag `r`), kept as its string.

@@ -21,7 +21,7 @@ import Foundation
 /// rather than through their own `Codable` conformance: `Date` (point in
 /// time), `UUID`, `Data` (bytes), `URL` (URI), `Decimal` (big decimal),
 /// `Set` (set), `Dictionary` (map with keys of any type), and ``Keyword``,
-/// ``Symbol``, ``BigInt``, ``BigDecimal``, ``TransitURI``, ``Link``,
+/// ``Symbol``, ``BigInt``, ``BigDecimal``, ``TransitURI``, ``Ratio``, ``Link``,
 /// ``TaggedValue`` and ``TransitValue``.
 ///
 /// The properties of a struct or class become the keys of a map, written
@@ -316,6 +316,7 @@ final class EncodingContext {
         if t == BigInt.self { return .bigInt(value as! BigInt) }
         if t == BigDecimal.self { return .bigDecimal(value as! BigDecimal) }
         if t == TransitURI.self { return .uri(value as! TransitURI) }
+        if t == Ratio.self { return .ratio(value as! Ratio) }
         if t == TransitValue.self { return value as? TransitValue }
         if let convertible = value as? TransitNativeValue { return convertible.transitValue }
         return nil
@@ -770,6 +771,10 @@ final class DecodingContext {
             default: throw mismatch()
             }
         }
+        if t == Ratio.self {
+            guard case let .ratio(r) = value else { throw mismatch() }
+            return (r as! T)
+        }
         if t == TransitValue.self { return (value as! T) }
         if t == Link.self {
             guard case let .link(l) = value else { throw mismatch() }
@@ -1046,6 +1051,24 @@ extension BigDecimal: Codable {
             throw DecodingError.dataCorruptedError(in: c, debugDescription: "Invalid decimal \(s)")
         }
         self = v
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(description)
+    }
+}
+
+extension Ratio: Codable {
+    /// Other coders read and write a ratio as the string `"1/3"`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let s = try c.decode(String.self)
+        let parts = s.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let n = BigInt(String(parts[0])), let d = BigInt(String(parts[1])),
+              let r = Ratio(numerator: n, denominator: d)
+        else { throw DecodingError.dataCorruptedError(in: c, debugDescription: "Invalid ratio \(s)") }
+        self = r
     }
 
     public func encode(to encoder: Encoder) throws {

@@ -108,9 +108,8 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try TransitWriter().writeString(v), #"[["~#point",[1,2]],"~Xfoo",["~#circle",[0,5]]]"#)
     }
 
-    func testRatioIsATaggedValue() throws {
-        let v = try read(#"["~#ratio",["~n1","~n3"]]"#)
-        XCTAssertEqual(v, .tagged(TaggedValue(tag: "ratio", rep: [.bigInt(BigInt(1)), .bigInt(BigInt(3))])))
+    func testRatio() throws {
+        XCTAssertEqual(try read(#"["~#ratio",["~n1","~n3"]]"#), .ratio(Ratio(1, 3)!))
     }
 
     func testNonASCIITagCharacter() throws {

@@ -135,6 +135,14 @@ extension Symbol: TransitValueConvertible, TransitValueDecodable {
     }
 }
 
+extension Ratio: TransitValueConvertible, TransitValueDecodable {
+    public var transitValue: TransitValue { .ratio(self) }
+    public init(transitValue v: TransitValue) throws {
+        guard let r = v.ratioValue else { throw mismatch(Ratio.self, v) }
+        self = r
+    }
+}
+
 extension Link: TransitValueConvertible {
     public var transitValue: TransitValue { .link(self) }
 }

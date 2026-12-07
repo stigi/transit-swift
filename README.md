@@ -44,6 +44,7 @@ Set the HTTP `Accept` and `Content-Type` headers with `TransitFormat.mimeType`.
 | uuid, uri, char | `.uuid` `.uri` `.char` | `UUID`, `TransitURI`, `Character` |
 | list, set | `.list` `.set` | `[TransitValue]`, `Set<TransitValue>` |
 | link | `.link` | `Link` |
+| ratio (Clojure) | `.ratio` | `Ratio`: numerator and denominator as `BigInt` |
 | anything else | `.tagged` | `TaggedValue(tag:rep:)` |
 
 Values are `Hashable` and `Sendable`, and can be written as literals.
@@ -88,7 +89,7 @@ let todo = try TransitDecoder(keyDecodingStrategy: .kebabCase).decode(Todo.self,
 
 - Properties become keyword keys by default (`:dueDate`); `.kebabCaseKeyword`
   writes `:due-date`, as Clojure code expects, and `.string` writes strings.
-- `Date`, `UUID`, `Data`, `URL`, `Decimal`, `Set` and the library's own types
+- `Date`, `UUID`, `Data`, `URL`, `Decimal`, `Set` and the library's own types (including `Ratio`)
   are written as their Transit types, not through their `Codable` form.
   `Dictionary` becomes a map whose keys keep their type: `[UUID: String]`
   has UUID keys, and `[String: Int]` has string keys.
@@ -155,7 +156,7 @@ swift test -c release --filter TransitPerformanceTests          # performance, o
 bin/verify                                                      # transit-format's verifier
 ```
 
-`Tests/TransitTests` contains 139 tests:
+`Tests/TransitTests` contains 147 tests:
 
 - **Exemplars** (`ExemplarTests`): all 67 files from `transit-format/examples/0.8/simple` in all three encodings,
   checked against values rebuilt independently from `exemplar.clj`. Also roundtrip,
@@ -169,6 +170,8 @@ bin/verify                                                      # transit-format
   interning, including concurrent interning and release.
 - **Double formatting** (`DoubleFormattingTests`): the allocation-free formatter against a
   reference built on `description`, on 350,000 doubles of every magnitude.
+- **Ratios** (`RatioTests`): reduction and signs, the form transit-clj writes, every encoding,
+  cmap keys, invalid representations, and the Codable bridge.
 - **Codable** (`CodableTests`): roundtrips in every format and key strategy, the Transit types
   each Swift type becomes, Clojure-shaped input, coding paths in errors, inheritance, and `userInfo`.
 - **Generative** (`GenerativeTests`): thousands of random values covering every case, roundtripped through

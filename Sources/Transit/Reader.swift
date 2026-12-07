@@ -281,6 +281,19 @@ struct ValueDecoder {
         case "link":
             guard let link = Link(rep: rep) else { throw invalid() }
             return .link(link)
+        case "ratio":
+            func integer(_ v: TransitValue) -> BigInt? {
+                switch v {
+                case let .bigInt(b): return b
+                case let .int(i): return BigInt(i)
+                default: return nil
+                }
+            }
+            guard case let .array(parts) = rep, parts.count == 2,
+                  let n = integer(parts[0]), let d = integer(parts[1]),
+                  let ratio = Ratio(numerator: n, denominator: d)
+            else { throw invalid() }
+            return .ratio(ratio)
         case "u":
             switch rep {
             case let .array(halves):

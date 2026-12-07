@@ -29,6 +29,8 @@ public indirect enum TransitValue: Sendable {
     case list([TransitValue])
     case set(Set<TransitValue>)
     case link(Link)
+    /// A ratio of two integers, as Clojure writes them (tag `ratio`).
+    case ratio(Ratio)
 
     /// A value whose tag has no read handler, or a custom extension value
     /// built by the application.
@@ -61,6 +63,7 @@ extension TransitValue: Hashable {
         case let (.list(a), .list(b)): return a == b
         case let (.set(a), .set(b)): return a == b
         case let (.link(a), .link(b)): return a == b
+        case let (.ratio(a), .ratio(b)): return a == b
         case let (.tagged(a), .tagged(b)): return a == b
         default: return false
         }
@@ -87,6 +90,7 @@ extension TransitValue: Hashable {
         case let .list(v): hasher.combine(16); hasher.combine(v)
         case let .set(v): hasher.combine(17); hasher.combine(v)
         case let .link(v): hasher.combine(18); hasher.combine(v)
+        case let .ratio(v): hasher.combine(20); hasher.combine(v)
         case let .tagged(v): hasher.combine(19); hasher.combine(v)
         }
     }
@@ -119,6 +123,7 @@ extension TransitValue {
         case .list: return "a list"
         case .set: return "a set"
         case .link: return "a link"
+        case .ratio: return "a ratio"
         case let .tagged(t): return "a value tagged \(t.tag)"
         }
     }
@@ -155,6 +160,7 @@ extension TransitValue {
     public var uriValue: TransitURI? { if case let .uri(v) = self { return v }; return nil }
     public var charValue: Character? { if case let .char(v) = self { return v }; return nil }
     public var linkValue: Link? { if case let .link(v) = self { return v }; return nil }
+    public var ratioValue: Ratio? { if case let .ratio(v) = self { return v }; return nil }
     public var taggedValue: TaggedValue? { if case let .tagged(v) = self { return v }; return nil }
     public var mapValue: [TransitValue: TransitValue]? { if case let .map(v) = self { return v }; return nil }
     public var setValue: Set<TransitValue>? { if case let .set(v) = self { return v }; return nil }
@@ -242,6 +248,7 @@ extension TransitValue: CustomStringConvertible {
         case let .uri(v): return "#uri \"\(v.rawValue)\""
         case let .char(v): return "\\" + String(v)
         case let .link(v): return "#link \(v)"
+        case let .ratio(v): return v.description
         case let .tagged(v): return "#\(v.tag) \(v.rep)"
         }
     }

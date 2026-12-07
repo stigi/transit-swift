@@ -122,7 +122,7 @@ struct Marshaler<E: Emitter> {
     /// Scalars have a single-character tag: everything but composites.
     private static func isScalar(_ v: TransitValue) -> Bool {
         switch v {
-        case .array, .map, .list, .set, .link: return false
+        case .array, .map, .list, .set, .link, .ratio: return false
         case let .tagged(t): return t.tag.count == 1
         default: return true
         }
@@ -132,7 +132,7 @@ struct Marshaler<E: Emitter> {
     /// `"^ "` array, i.e. whether it has a string form.
     private static func isStringable(_ v: TransitValue) -> Bool {
         switch v {
-        case .array, .map, .list, .set, .link: return false
+        case .array, .map, .list, .set, .link, .ratio: return false
         case let .tagged(t):
             if t.tag.count == 1, case .string = t.rep { return true }
             return false
@@ -244,6 +244,11 @@ struct Marshaler<E: Emitter> {
         case let .link(l):
             guard !asMapKey else { throw TransitError.unencodableMapKey(value.description) }
             try emitTagged("link") { try $0.marshal(l.rep, asMapKey: false) }
+
+        case let .ratio(r):
+            guard !asMapKey else { throw TransitError.unencodableMapKey(value.description) }
+            // Both components as big integers ("~n"), as transit-clj and transit-java write them.
+            try emitTagged("ratio") { try $0.emitArray([.bigInt(r.numerator), .bigInt(r.denominator)]) }
 
         case let .tagged(t):
             guard !t.tag.isEmpty else { throw TransitError.invalidTag(t.tag) }
