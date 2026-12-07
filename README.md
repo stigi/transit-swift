@@ -155,7 +155,7 @@ swift test -c release --filter TransitPerformanceTests          # performance, o
 bin/verify                                                      # transit-format's verifier
 ```
 
-`Tests/TransitTests` contains 135 tests:
+`Tests/TransitTests` contains 139 tests:
 
 - **Exemplars** (`ExemplarTests`): all 67 files from `transit-format/examples/0.8/simple` in all three encodings,
   checked against values rebuilt independently from `exemplar.clj`. Also roundtrip,
@@ -167,6 +167,8 @@ bin/verify                                                      # transit-format
   big numbers, keywords, and the convertible protocols.
 - **Names** (`NameTests`): keyword and symbol validation in the reader and writer, decoding, and
   interning, including concurrent interning and release.
+- **Double formatting** (`DoubleFormattingTests`): the allocation-free formatter against a
+  reference built on `description`, on 350,000 doubles of every magnitude.
 - **Codable** (`CodableTests`): roundtrips in every format and key strategy, the Transit types
   each Swift type becomes, Clojure-shaped input, coding paths in errors, inheritance, and `userInfo`.
 - **Generative** (`GenerativeTests`): thousands of random values covering every case, roundtripped through
@@ -185,14 +187,14 @@ without any Transit decoding, for reference.
 
 ```
 data set   format        size      read     write   JSONSerialization
-example    json            53K       128       182                 200
-example    msgpack         34K       127       136
-records    json           1.0M       118       176                 184
-records    msgpack        695K       120       178
-numbers    json           3.3M       318       152                 225
-numbers    msgpack        1.6M       393       691
-strings    json           1.5M       437       570                 224
-strings    msgpack        1.3M       613       788
+example    json            53K       138       155                 203
+example    msgpack         34K       133       111
+records    json           1.0M       131       177                 183
+records    msgpack        695K       129       153
+numbers    json           3.3M       325       332                 247
+numbers    msgpack        1.6M       395       700
+strings    json           1.5M       432       589                 228
+strings    msgpack        1.3M       610       812
 ```
 
 (MB/s. `records` holds 5,000 typical API records with keyword keys, UUIDs,

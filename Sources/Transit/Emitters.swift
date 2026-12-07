@@ -65,7 +65,7 @@ struct JSONEmitter: Emitter {
 
     mutating func emitDouble(_ d: Double) {
         separator()
-        bytes.append(contentsOf: formatDouble(d).utf8)
+        appendDouble(&bytes, d)
     }
 
     mutating func emitString(_ s: String) {
@@ -245,70 +245,131 @@ struct MessagePackEmitter: Emitter {
 /// makes our output byte-identical to its, and shorter than `description`
 /// for large values ("4.0E11" rather than "400000000000.0").
 func formatDouble(_ d: Double) -> String {
-    if d == 0 { return d.sign == .minus ? "-0.0" : "0.0" }
+    var bytes: [UInt8] = []
+    bytes.reserveCapacity(24)
+    appendDouble(&bytes, d)
+    return String(decoding: bytes, as: UTF8.self)
+}
 
-    // Swift's description already holds the shortest roundtripping digits;
-    // only the layout differs. It looks like "123.45", "1e-05" or "1.5e+20".
-    var digits: [UInt8] = []
-    digits.reserveCapacity(20)
-    var exponent = 0 // value = 0.DIGITS x 10^exponent
-    var negative = false
-    var seenPoint = false
-    var explicitExponent = 0
-    var expSign = 1
-    var inExponent = false
-    for c in d.description.utf8 {
-        switch c {
-        case UInt8(ascii: "-") where !inExponent: negative = true
-        case UInt8(ascii: "-"): expSign = -1
-        case UInt8(ascii: "+"): break
-        case UInt8(ascii: "."): seenPoint = true
-        case UInt8(ascii: "e"), UInt8(ascii: "E"): inExponent = true
-        default:
-            if inExponent {
-                explicitExponent = explicitExponent * 10 + Int(c - 0x30)
+/// Appends `d` formatted as by ``formatDouble(_:)``, without allocating.
+func appendDouble(_ out: inout [UInt8], _ d: Double) {
+    if d == 0 {
+        if d.sign == .minus { out.append(UInt8(ascii: "-")) }
+        out.append(contentsOf: [0x30, UInt8(ascii: "."), 0x30]) // 0.0
+        return
+    }
+    // Whole numbers in the plain range are common and need no digit search.
+    if d.magnitude < 1e7 && d == d.rounded(.towardZero) {
+        appendDecimal(&out, Int64(d))
+        out.append(contentsOf: [UInt8(ascii: "."), 0x30])
+        return
+    }
+
+    // Swift's formatter yields the shortest roundtripping digits; only the
+    // layout differs. Its output looks like "123.45", "1e-05" or "1.5e+20".
+    var text = ASCIIBuffer()
+    d.write(to: &text)
+
+    withUnsafeTemporaryAllocation(of: UInt8.self, capacity: ASCIIBuffer.capacity) { digits in
+        var count = 0
+        var exponent = 0 // value = 0.DIGITS x 10^exponent
+        var negative = false
+        text.withBytes { chars in
+            var seenPoint = false
+            var i = 0
+            if chars[0] == UInt8(ascii: "-") {
+                negative = true
+                i = 1
+            }
+            while i < chars.count {
+                let c = chars[i]
+                i += 1
+                if c == UInt8(ascii: ".") {
+                    seenPoint = true
+                } else if c == UInt8(ascii: "e") || c == UInt8(ascii: "E") {
+                    var sign = 1
+                    var e = 0
+                    while i < chars.count {
+                        let x = chars[i]
+                        i += 1
+                        if x == UInt8(ascii: "-") { sign = -1 } else if x != UInt8(ascii: "+") { e = e * 10 + Int(x &- 0x30) }
+                    }
+                    exponent += sign * e
+                } else {
+                    digits[count] = c
+                    count += 1
+                    if !seenPoint { exponent += 1 }
+                }
+            }
+        }
+
+        // Normalize: no leading or trailing zeros.
+        var start = 0
+        while start < count - 1 && digits[start] == 0x30 { start += 1 }
+        exponent -= start
+        var end = count
+        while end - start > 1 && digits[end - 1] == 0x30 { end -= 1 }
+        let n = end - start
+        func append(_ range: Range<Int>) {
+            out.append(contentsOf: UnsafeMutableBufferPointer(rebasing: digits[range]))
+        }
+
+        if negative { out.append(UInt8(ascii: "-")) }
+        let scientific = exponent - 1 // value = D.DDD x 10^scientific
+        if scientific >= -3 && scientific < 7 {
+            if exponent <= 0 {
+                out.append(contentsOf: [0x30, UInt8(ascii: ".")])
+                out.append(contentsOf: repeatElement(0x30, count: -exponent))
+                append(start..<end)
+            } else if exponent >= n {
+                append(start..<end)
+                out.append(contentsOf: repeatElement(0x30, count: exponent - n))
+                out.append(contentsOf: [UInt8(ascii: "."), 0x30])
             } else {
-                digits.append(c)
-                if !seenPoint { exponent += 1 }
+                append(start..<(start + exponent))
+                out.append(UInt8(ascii: "."))
+                append((start + exponent)..<end)
+            }
+        } else {
+            out.append(digits[start])
+            out.append(UInt8(ascii: "."))
+            if n > 1 {
+                append((start + 1)..<end)
+            } else {
+                out.append(0x30)
+            }
+            out.append(UInt8(ascii: "E"))
+            appendDecimal(&out, Int64(scientific))
+        }
+    }
+}
+
+/// Collects the ASCII output of `Double.write(to:)` on the stack. The
+/// standard library formats into a stack buffer and hands it over through
+/// `_writeASCII`, so no string is created.
+struct ASCIIBuffer: TextOutputStream {
+    static let capacity = 40
+
+    private var storage: (UInt64, UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0, 0)
+    private(set) var count = 0
+
+    mutating func write(_ string: String) {
+        var s = string
+        s.withUTF8 { _writeASCII($0) }
+    }
+
+    mutating func _writeASCII(_ buffer: UnsafeBufferPointer<UInt8>) {
+        withUnsafeMutableBytes(of: &storage) { raw in
+            for b in buffer where count < ASCIIBuffer.capacity {
+                raw[count] = b
+                count += 1
             }
         }
     }
-    exponent += expSign * explicitExponent
-    // Normalize: no leading or trailing zeros.
-    var leading = 0
-    while leading < digits.count - 1 && digits[leading] == 0x30 { leading += 1 }
-    digits.removeFirst(leading)
-    exponent -= leading
-    while digits.count > 1 && digits[digits.count - 1] == 0x30 { digits.removeLast() }
 
-    var out: [UInt8] = []
-    out.reserveCapacity(digits.count + 8)
-    if negative { out.append(UInt8(ascii: "-")) }
-    let scientific = exponent - 1 // value = D.DDD x 10^scientific
-    if scientific >= -3 && scientific < 7 {
-        if exponent <= 0 {
-            out.append(contentsOf: [0x30, UInt8(ascii: ".")])
-            out.append(contentsOf: repeatElement(0x30, count: -exponent))
-            out.append(contentsOf: digits)
-        } else if exponent >= digits.count {
-            out.append(contentsOf: digits)
-            out.append(contentsOf: repeatElement(0x30, count: exponent - digits.count))
-            out.append(contentsOf: [UInt8(ascii: "."), 0x30])
-        } else {
-            out.append(contentsOf: digits[..<exponent])
-            out.append(UInt8(ascii: "."))
-            out.append(contentsOf: digits[exponent...])
+    func withBytes<R>(_ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
+        withUnsafeBytes(of: storage) { raw in
+            body(UnsafeBufferPointer(rebasing: raw.bindMemory(to: UInt8.self)[..<count]))
         }
-    } else {
-        out.append(digits[0])
-        out.append(UInt8(ascii: "."))
-        if digits.count > 1 {
-            out.append(contentsOf: digits[1...])
-        } else {
-            out.append(0x30)
-        }
-        out.append(UInt8(ascii: "E"))
-        out.append(contentsOf: String(scientific).utf8)
     }
-    return String(decoding: out, as: UTF8.self)
 }
