@@ -15,6 +15,10 @@ public enum TransitError: Error, Equatable, CustomStringConvertible {
     case invalidTag(String)
     /// Nesting deeper than the configured limit.
     case nestingTooDeep(limit: Int)
+    /// A keyword that breaks the EDN rules, when name validation is on.
+    case invalidKeyword(String)
+    /// A symbol that breaks the EDN rules, when name validation is on.
+    case invalidSymbol(String)
     /// A custom read handler threw, or a value could not be converted.
     case conversionFailed(String)
 
@@ -27,6 +31,8 @@ public enum TransitError: Error, Equatable, CustomStringConvertible {
         case let .unencodableMapKey(key): return "Cannot write \(key) as a map key"
         case let .invalidTag(tag): return "Invalid tag \(tag)"
         case let .nestingTooDeep(limit): return "Nesting deeper than \(limit) levels"
+        case let .invalidKeyword(k): return "Invalid keyword :\(k)"
+        case let .invalidSymbol(s): return "Invalid symbol \(s)"
         case let .conversionFailed(message): return "Conversion failed: \(message)"
         }
     }

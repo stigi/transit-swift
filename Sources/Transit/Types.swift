@@ -1,52 +1,5 @@
 import Foundation
 
-/// A Transit keyword (tag `:`), e.g. `:user/name`. `rawValue` has no leading colon.
-public struct Keyword: Hashable, Sendable, RawRepresentable, ExpressibleByStringLiteral, CustomStringConvertible {
-    public let rawValue: String
-
-    public init(_ rawValue: String) { self.rawValue = rawValue }
-    public init(rawValue: String) { self.rawValue = rawValue }
-    public init(stringLiteral value: String) { self.rawValue = value }
-    public init(namespace: String?, name: String) {
-        self.rawValue = namespace.map { "\($0)/\(name)" } ?? name
-    }
-
-    /// The part before the first `/`, if any.
-    public var namespace: String? { splitNamespace(rawValue).namespace }
-    /// The part after the first `/`, or the whole value.
-    public var name: String { splitNamespace(rawValue).name }
-
-    public var description: String { ":" + rawValue }
-}
-
-/// A Transit symbol (tag `$`), e.g. `clojure.core/map`.
-public struct Symbol: Hashable, Sendable, RawRepresentable, ExpressibleByStringLiteral, CustomStringConvertible {
-    public let rawValue: String
-
-    public init(_ rawValue: String) { self.rawValue = rawValue }
-    public init(rawValue: String) { self.rawValue = rawValue }
-    public init(stringLiteral value: String) { self.rawValue = value }
-    public init(namespace: String?, name: String) {
-        self.rawValue = namespace.map { "\($0)/\(name)" } ?? name
-    }
-
-    public var namespace: String? { splitNamespace(rawValue).namespace }
-    public var name: String { splitNamespace(rawValue).name }
-
-    public var description: String { rawValue }
-}
-
-private func splitNamespace(_ s: String) -> (namespace: String?, name: String) {
-    // "/" on its own is a valid name (clojure.core//), so only split when
-    // there is something on both sides.
-    guard s.count > 1, let slash = s.firstIndex(of: "/"), slash != s.startIndex else {
-        return (nil, s)
-    }
-    let name = s[s.index(after: slash)...]
-    if name.isEmpty { return (nil, s) }
-    return (String(s[..<slash]), String(name))
-}
-
 /// An arbitrary-precision integer (tag `n`).
 ///
 /// Swift has no built-in big integer type, so the value is kept as its

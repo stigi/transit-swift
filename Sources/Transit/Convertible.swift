@@ -119,12 +119,20 @@ extension Decimal: TransitValueConvertible {
     public var transitValue: TransitValue { .bigDecimal(BigDecimal(self)) }
 }
 
-extension Keyword: TransitValueConvertible {
+extension Keyword: TransitValueConvertible, TransitValueDecodable {
     public var transitValue: TransitValue { .keyword(self) }
+    public init(transitValue v: TransitValue) throws {
+        guard let k = v.keywordValue else { throw mismatch(Keyword.self, v) }
+        self = k
+    }
 }
 
-extension Symbol: TransitValueConvertible {
+extension Symbol: TransitValueConvertible, TransitValueDecodable {
     public var transitValue: TransitValue { .symbol(self) }
+    public init(transitValue v: TransitValue) throws {
+        guard let s = v.symbolValue else { throw mismatch(Symbol.self, v) }
+        self = s
+    }
 }
 
 extension Link: TransitValueConvertible {

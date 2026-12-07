@@ -26,6 +26,10 @@ public struct TransitReader: Sendable {
     public let defaultHandler: TransitDefaultReadHandler?
     /// Deepest nesting of arrays and maps accepted, to bound stack use on hostile input.
     public let maxDepth: Int
+    /// Whether keywords and symbols must follow the EDN rules (``Keyword/isValid(_:)``,
+    /// ``Symbol/isValid(_:)``). Off by default, because Clojure writes any
+    /// keyword it is given.
+    public let validatesNames: Bool
 
     /// - Parameters:
     ///   - handlers: Read handlers by tag. They take precedence over the built-in
@@ -33,16 +37,20 @@ public struct TransitReader: Sendable {
     ///     ground tags (``groundTags``) are ignored.
     ///   - defaultHandler: Called for tags with no handler. When nil, such values
     ///     are returned as ``TransitValue/tagged(_:)``.
+    ///   - validatesNames: Throw ``TransitError/invalidKeyword(_:)`` or
+    ///     ``TransitError/invalidSymbol(_:)`` for names that break the EDN rules.
     public init(
         format: TransitFormat = .json,
         handlers: [String: TransitReadHandler] = [:],
         defaultHandler: TransitDefaultReadHandler? = nil,
-        maxDepth: Int = 512
+        maxDepth: Int = 512,
+        validatesNames: Bool = false
     ) {
         self.format = format
         self.handlers = handlers.filter { !Self.groundTags.contains($0.key) }
         self.defaultHandler = defaultHandler
         self.maxDepth = maxDepth
+        self.validatesNames = validatesNames
     }
 
     /// Decodes exactly one top-level value.
@@ -122,8 +130,10 @@ struct ValueDecoder {
     private let hasHandlers: Bool
     private let defaultHandler: TransitDefaultReadHandler?
     let maxDepth: Int
+    private let validatesNames: Bool
 
     init(reader: TransitReader) {
+        validatesNames = reader.validatesNames
         handlers = reader.handlers
         hasHandlers = !reader.handlers.isEmpty
         defaultHandler = reader.defaultHandler
@@ -190,8 +200,10 @@ struct ValueDecoder {
 
         switch tagByte {
         case UInt8(ascii: ":"):
+            if validatesNames { return .keyword(try Keyword(validating: str())) }
             return .keyword(Keyword(str()))
         case UInt8(ascii: "$"):
+            if validatesNames { return .symbol(try Symbol(validating: str())) }
             return .symbol(Symbol(str()))
         case UInt8(ascii: "i"):
             if let i = parseInt64(rest) { return .int(i) }

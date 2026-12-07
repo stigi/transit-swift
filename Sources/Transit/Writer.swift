@@ -30,9 +30,14 @@ public enum TransitFormat: String, Sendable, CaseIterable {
 /// across threads. Every top-level value starts with an empty cache.
 public struct TransitWriter: Sendable {
     public let format: TransitFormat
+    /// Whether keywords and symbols must follow the EDN rules (``Keyword/isValid(_:)``,
+    /// ``Symbol/isValid(_:)``). When on, writing a name that breaks them throws
+    /// ``TransitError/invalidKeyword(_:)`` or ``TransitError/invalidSymbol(_:)``.
+    public let validatesNames: Bool
 
-    public init(format: TransitFormat = .json) {
+    public init(format: TransitFormat = .json, validatesNames: Bool = false) {
         self.format = format
+        self.validatesNames = validatesNames
     }
 
     /// Encodes one top-level value.
@@ -58,11 +63,11 @@ public struct TransitWriter: Sendable {
     public func writeAll<S: Sequence>(_ values: S) throws -> Data where S.Element == TransitValue {
         switch format {
         case .json, .jsonVerbose:
-            var m = Marshaler(emitter: JSONEmitter(), format: format)
+            var m = Marshaler(emitter: JSONEmitter(), format: format, validatesNames: validatesNames)
             for v in values { try m.marshalTop(v) }
             return Data(m.emitter.bytes)
         case .msgpack:
-            var m = Marshaler(emitter: MessagePackEmitter(), format: format)
+            var m = Marshaler(emitter: MessagePackEmitter(), format: format, validatesNames: validatesNames)
             for v in values { try m.marshalTop(v) }
             return Data(m.emitter.bytes)
         }
@@ -71,11 +76,11 @@ public struct TransitWriter: Sendable {
     func writeBytes(_ value: TransitValue) throws -> [UInt8] {
         switch format {
         case .json, .jsonVerbose:
-            var m = Marshaler(emitter: JSONEmitter(), format: format)
+            var m = Marshaler(emitter: JSONEmitter(), format: format, validatesNames: validatesNames)
             try m.marshalTop(value, separate: false)
             return m.emitter.bytes
         case .msgpack:
-            var m = Marshaler(emitter: MessagePackEmitter(), format: format)
+            var m = Marshaler(emitter: MessagePackEmitter(), format: format, validatesNames: validatesNames)
             try m.marshalTop(value, separate: false)
             return m.emitter.bytes
         }
@@ -89,12 +94,14 @@ struct Marshaler<E: Emitter> {
     private let verbose: Bool
     private let msgpack: Bool
     private let useCache: Bool
+    private let validatesNames: Bool
 
     /// Largest integer written as a JSON number; larger ones become `"~i..."`
     /// because JavaScript cannot hold them exactly.
     private static var jsonIntMax: Int64 { 9_007_199_254_740_991 } // 2^53 - 1
 
-    init(emitter: E, format: TransitFormat) {
+    init(emitter: E, format: TransitFormat, validatesNames: Bool = false) {
+        self.validatesNames = validatesNames
         self.emitter = emitter
         self.verbose = format == .jsonVerbose
         self.msgpack = format == .msgpack
@@ -176,9 +183,11 @@ struct Marshaler<E: Emitter> {
             emitString("~b" + data.base64EncodedString(), asMapKey: asMapKey)
 
         case let .keyword(k):
+            if validatesNames && !k.isValid { throw TransitError.invalidKeyword(k.rawValue) }
             emitString("~:" + k.rawValue, asMapKey: asMapKey)
 
         case let .symbol(s):
+            if validatesNames && !s.isValid { throw TransitError.invalidSymbol(s.rawValue) }
             emitString("~$" + s.rawValue, asMapKey: asMapKey)
 
         case let .bigInt(n):

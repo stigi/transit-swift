@@ -51,6 +51,24 @@ Integers that don't fit in `Int64`, such as `~i` strings or large JSON
 numbers, are read as `.bigInt`. `NaN` equals `NaN`, so values that contain
 it can be compared and used as dictionary keys.
 
+### Keywords and symbols
+
+Keywords are interned: equal keywords share one storage object, so comparing
+and hashing them is a pointer comparison, and `namespace` and `name` are split
+once. The intern table holds its entries weakly, so keywords read from
+untrusted input are freed when no longer used.
+
+Any text is accepted by default, as in Clojure. `Keyword.isValid(_:)`,
+`Symbol.isValid(_:)` and `init(validating:)` check names against the EDN
+rules, and `TransitReader(validatesNames: true)` and
+`TransitWriter(validatesNames: true)` reject names that break them:
+
+```swift
+try Keyword(validating: "user/name")   // :user/name
+try Keyword(validating: "1st")         // throws TransitError.invalidKeyword
+let tags = try reader.read([Keyword].self, from: data)
+```
+
 ### Extension types
 
 When a value has a tag with no read handler, the reader returns it as
@@ -108,7 +126,7 @@ swift test -c release --filter TransitPerformanceTests          # performance, o
 bin/verify                                                      # transit-format's verifier
 ```
 
-`Tests/TransitTests` contains 103 tests:
+`Tests/TransitTests` contains 117 tests:
 
 - **Exemplars** (`ExemplarTests`): all 67 files from `transit-format/examples/0.8/simple` in all three encodings,
   checked against values rebuilt independently from `exemplar.clj`. Also roundtrip,
@@ -118,6 +136,8 @@ bin/verify                                                      # transit-format
   integer widths and header sizes, and malformed input.
 - **Support** (`SupportTests`): cache codes, RFC 3339 dates (checked against `ISO8601DateFormatter`),
   big numbers, keywords, and the convertible protocols.
+- **Names** (`NameTests`): keyword and symbol validation in the reader and writer, decoding, and
+  interning, including concurrent interning and release.
 - **Generative** (`GenerativeTests`): thousands of random values covering every case, roundtripped through
   every format and converted between them, plus a fuzz test that corrupts valid encodings.
 
@@ -152,7 +172,8 @@ dates and sets.)
 ```
 Sources/Transit/
   TransitValue.swift       the value enum: equality, accessors, literals
-  Types.swift              Keyword, Symbol, BigInt, BigDecimal, TransitURI, Link, TaggedValue
+  Names.swift              Keyword (interned), Symbol, EDN name validation
+  Types.swift              BigInt, BigDecimal, TransitURI, Link, TaggedValue
   Writer.swift             TransitWriter and the write flow (Marshaler)
   Emitters.swift           JSON and MessagePack output, double formatting
   Reader.swift             TransitReader and the read flow (tags, handlers)
