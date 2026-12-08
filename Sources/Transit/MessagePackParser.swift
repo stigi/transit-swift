@@ -43,9 +43,19 @@ struct MessagePackParser {
 
     @inline(__always)
     private mutating func take(_ n: Int) throws -> UnsafeRawBufferPointer {
-        guard n >= 0, i + n <= b.count else { throw TransitError.unexpectedEndOfInput }
+        // `n <= b.count - i` rather than `i + n <= b.count`: the sum can overflow a 32-bit Int.
+        guard n >= 0, n <= b.count - i else { throw TransitError.unexpectedEndOfInput }
         defer { i += n }
         return UnsafeRawBufferPointer(rebasing: b[i..<(i + n)])
+    }
+
+    /// A 32-bit length or count from a header. On a 32-bit platform (watchOS on
+    /// arm64_32) a value of 2^31 or more doesn't fit in Int, and no input that
+    /// large can exist there either, so it is reported as truncated input.
+    @inline(__always)
+    private mutating func length32() throws -> Int {
+        guard let n = Int(exactly: try bigEndian(UInt32.self)) else { throw TransitError.unexpectedEndOfInput }
+        return n
     }
 
     /// The length of the string starting at the current byte, or nil if the next value is not a string.
@@ -57,7 +67,7 @@ struct MessagePackParser {
         case 0xA0...0xBF: i += 1; return Int(c & 0x1F)
         case 0xD9: i += 1; return Int(try bigEndian(UInt8.self))
         case 0xDA: i += 1; return Int(try bigEndian(UInt16.self))
-        case 0xDB: i += 1; return Int(try bigEndian(UInt32.self))
+        case 0xDB: i += 1; return try length32()
         default: return nil
         }
     }
@@ -87,7 +97,7 @@ struct MessagePackParser {
         case 0xC3: return .bool(true)
         case 0xC4: return .bytes(Data(try take(Int(try bigEndian(UInt8.self)))))
         case 0xC5: return .bytes(Data(try take(Int(try bigEndian(UInt16.self)))))
-        case 0xC6: return .bytes(Data(try take(Int(try bigEndian(UInt32.self)))))
+        case 0xC6: return .bytes(Data(try take(try length32())))
         case 0xCA: return .double(Double(Float(bitPattern: try bigEndian(UInt32.self))))
         case 0xCB: return .double(Double(bitPattern: try bigEndian(UInt64.self)))
         case 0xCC: return .int(Int64(try bigEndian(UInt8.self)))
@@ -102,9 +112,9 @@ struct MessagePackParser {
         case 0xD2: return .int(Int64(try bigEndian(Int32.self)))
         case 0xD3: return .int(try bigEndian(Int64.self))
         case 0xDC: return try parseArray(count: Int(try bigEndian(UInt16.self)))
-        case 0xDD: return try parseArray(count: Int(try bigEndian(UInt32.self)))
+        case 0xDD: return try parseArray(count: try length32())
         case 0xDE: return try parseMap(count: Int(try bigEndian(UInt16.self)))
-        case 0xDF: return try parseMap(count: Int(try bigEndian(UInt32.self)))
+        case 0xDF: return try parseMap(count: try length32())
         default:
             i -= 1
             throw error(String(format: "Unsupported MessagePack type 0x%02x", c))

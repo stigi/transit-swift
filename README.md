@@ -201,9 +201,10 @@ the same way the official libraries are tested. It needs `../transit-format`
 and the Clojure CLI, but not Maven. Current result: every exemplar, every
 corner case and 300 generated forms roundtrip in json, json-verbose and msgpack.
 
-CI runs the functional tests on macOS and on Linux (Swift 5.9, 6.0 and the
-latest release), and runs `bin/verify`, which fails the build on any failed
-roundtrip.
+CI runs the functional tests on macOS, the iOS simulator and Linux (Swift 5.9,
+6.0 and the latest release), builds for iOS, tvOS, watchOS (including 32-bit
+arm64_32) and visionOS, and runs `bin/verify`, which fails the build on any
+failed roundtrip.
 
 ### Performance
 

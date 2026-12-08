@@ -23,6 +23,28 @@ jobs:
       - name: Test
         run: swift test --skip-build --filter TransitTests
 
+  apple-platforms:
+    name: Apple platforms
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: xcodebuild -version
+      # Generic device builds cover every architecture, including watchOS's
+      # arm64_32, where Int is 32 bits wide.
+      - name: Build for iOS, tvOS, watchOS and visionOS
+        run: |
+          for platform in iOS tvOS watchOS visionOS; do
+            echo "::group::$platform"
+            xcodebuild build -quiet -scheme Transit -destination "generic/platform=$platform"
+            echo "::endgroup::"
+          done
+      - name: Test on the iOS simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json \
+            | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          echo "Simulator: $udid"
+          xcodebuild test -quiet -scheme Transit-Package -destination "platform=iOS Simulator,id=$udid" -only-testing:TransitTests
+
   test-linux:
     name: Tests (Linux, Swift ${{ matrix.swift }})
     runs-on: ubuntu-latest
@@ -70,7 +92,7 @@ jobs:
     name: GitHub release
     # A pushed version tag becomes a release once every check above passes.
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test-macos, test-linux, verify]
+    needs: [test-macos, apple-platforms, test-linux, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
