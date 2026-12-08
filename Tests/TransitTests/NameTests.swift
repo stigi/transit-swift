@@ -124,38 +124,46 @@ final class KeywordInterningTests: XCTestCase {
         let name = "interning/\(UUID().uuidString)"
         do {
             let k = Keyword(name)
+            KeywordTable.shared.purge()
             XCTAssertTrue(KeywordTable.shared.hasEntry(name))
             XCTAssertEqual(k.rawValue, name)
         }
+        KeywordTable.shared.purge()
         XCTAssertFalse(KeywordTable.shared.hasEntry(name))
-        // Interning again after the release works.
+        // Interning again after the purge works.
         let again = Keyword(name)
         XCTAssertEqual(again.rawValue, name)
         XCTAssertTrue(KeywordTable.shared.hasEntry(name))
     }
 
     func testReadingUntrustedInputDoesNotGrowTheTable() throws {
-        let prefix = "flood-\(UUID().uuidString)-"
-        do {
+        // Each round reads keywords no one keeps. The table purges as it
+        // grows, so it stays bounded rather than holding every keyword seen.
+        for round in 0..<20 {
+            let prefix = "flood-\(round)-\(UUID().uuidString)-"
             let keys = (0..<1000).map { TransitValue.keyword(Keyword("\(prefix)\($0)")) }
             let data = try TransitWriter().write(TransitValue.array(keys))
             _ = try TransitReader().read(data)
         }
-        XCTAssertFalse((0..<1000).contains { KeywordTable.shared.hasEntry("\(prefix)\($0)") })
+        XCTAssertLessThan(KeywordTable.shared.count, 12_000)
     }
 
-    func testConcurrentInterningAndRelease() {
+    func testConcurrentInterningAndPurging() {
         let names = (0..<64).map { "concurrent/k\($0)" }
         DispatchQueue.concurrentPerform(iterations: 8) { worker in
             for round in 0..<5_000 {
                 let name = names[(round * 7 + worker) % names.count]
                 let a = Keyword(name)
+                if round % 100 == 0 { KeywordTable.shared.purge() }
                 let b = Keyword(name)
                 if a != b || a.rawValue != name || a.name != String(name.dropFirst("concurrent/".count)) {
                     XCTFail("interning broke for \(name)")
                 }
+                // Unique names make the table grow and purge while others intern.
+                _ = Keyword("concurrent/\(worker)/\(round)")
             }
         }
+        KeywordTable.shared.purge()
         for name in names { XCTAssertFalse(KeywordTable.shared.hasEntry(name), name) }
     }
 }

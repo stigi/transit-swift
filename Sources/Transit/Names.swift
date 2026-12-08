@@ -168,52 +168,61 @@ final class KeywordStorage: Sendable {
         self.rawValue = rawValue
         (namespace, name) = splitNamespace(rawValue)
     }
-
-    deinit { KeywordTable.shared.release(rawValue) }
 }
 
-/// The intern table. It holds its entries weakly, so a keyword's storage is
-/// freed once no `Keyword` refers to it.
+/// The intern table.
+///
+/// It holds its entries strongly and, as it grows, drops the ones no
+/// `Keyword` refers to any more. So keywords read from untrusted input don't
+/// accumulate: the table holds at most about twice the keywords in use.
+///
+/// Weak entries would free unused keywords at once, but they give every
+/// keyword's storage a side table, which makes each retain and release of
+/// a keyword several times slower: a fifth of the time `TransitDecoder`
+/// spent decoding typical records.
 final class KeywordTable: @unchecked Sendable {
     static let shared = KeywordTable()
 
-    private struct Entry {
-        weak var storage: KeywordStorage?
-    }
+    /// Purge when the table reaches this many entries.
+    private static let minimumPurgeThreshold = 4096
 
     private let lock = NSLock()
-    private var entries: [String: Entry] = [:]
+    private var entries: [String: KeywordStorage] = [:]
+    private var purgeThreshold = minimumPurgeThreshold
 
     func intern(_ rawValue: String) -> KeywordStorage {
         lock.lock()
         defer { lock.unlock() }
-        if let existing = entries[rawValue]?.storage { return existing }
-        // The entry may hold storage that is being freed on another thread:
-        // replace it; that storage's release then finds a live entry and keeps it.
+        if let existing = entries[rawValue] { return existing }
+        if entries.count >= purgeThreshold {
+            purgeLocked()
+            purgeThreshold = max(Self.minimumPurgeThreshold, entries.count * 2)
+        }
         let storage = KeywordStorage(rawValue)
-        entries[rawValue] = Entry(storage: storage)
+        entries[rawValue] = storage
         return storage
     }
 
     func existing(_ rawValue: String) -> KeywordStorage? {
         lock.lock()
         defer { lock.unlock() }
-        return entries[rawValue]?.storage
+        return entries[rawValue]
     }
 
-    func release(_ rawValue: String) {
-        // Weak references read nil once deinit has begun, so a nil entry is
-        // the storage being freed; a live one was re-interned in the meantime.
-        // Reading a live entry takes a strong reference, which may become the
-        // last one if another thread drops its keyword now. It must be
-        // dropped after unlocking: freeing it calls back into release.
-        lock.lock()
-        let live = entries[rawValue]?.storage
-        if live == nil {
-            entries[rawValue] = nil
+    /// Drops the entries only the table refers to. A reference held by
+    /// another thread counts, and new ones are only handed out under the
+    /// lock, so an entry found unique stays unused.
+    private func purgeLocked() {
+        for key in Array(entries.keys) where isKnownUniquelyReferenced(&entries[key]!) {
+            entries[key] = nil
         }
-        lock.unlock()
-        withExtendedLifetime(live) {}
+    }
+
+    /// Drops unused entries now. For tests.
+    func purge() {
+        lock.lock()
+        defer { lock.unlock() }
+        purgeLocked()
     }
 
     /// Whether the table has an entry for `rawValue`. For tests.
@@ -221,5 +230,12 @@ final class KeywordTable: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return entries[rawValue] != nil
+    }
+
+    /// The number of entries. For tests.
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.count
     }
 }
