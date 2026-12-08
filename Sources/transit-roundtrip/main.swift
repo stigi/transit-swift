@@ -9,12 +9,7 @@ import Transit
 // Usage: transit-roundtrip json|json-verbose|msgpack
 
 let arguments = CommandLine.arguments
-let format: TransitFormat
-switch arguments.count > 1 ? arguments[1] : "json" {
-case "json": format = .json
-case "json-verbose": format = .jsonVerbose
-case "msgpack": format = .msgpack
-default:
+guard let format = TransitFormat(rawValue: arguments.count > 1 ? arguments[1] : "json") else {
     FileHandle.standardError.write(Data("usage: transit-roundtrip json|json-verbose|msgpack\n".utf8))
     exit(2)
 }

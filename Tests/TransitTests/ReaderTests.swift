@@ -142,6 +142,10 @@ final class ReaderTests: XCTestCase {
         let reader = TransitReader(handlers: ["i": { _ in "nope" }, "'": { _ in "nope" }])
         XCTAssertEqual(try reader.read(#"["~i1",["~#'",2]]"#), [1, 2])
         XCTAssertNil(reader.handlers["i"])
+
+        var later = TransitReader()
+        later.handlers = ["i": { _ in "nope" }, "point": { $0 }]
+        XCTAssertEqual(Set(later.handlers.keys), ["point"])
     }
 
     func testDefaultHandler() throws {

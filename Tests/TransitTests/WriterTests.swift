@@ -208,4 +208,9 @@ final class WriterTests: XCTestCase {
         XCTAssertEqual(TransitFormat.jsonVerbose.mimeType, "application/transit+json")
         XCTAssertEqual(TransitFormat.msgpack.mimeType, "application/transit+msgpack")
     }
+
+    func testFormatNamesMatchTheSpecification() {
+        XCTAssertEqual(TransitFormat.allCases.map(\.rawValue), ["json", "json-verbose", "msgpack"])
+        XCTAssertEqual(TransitFormat(rawValue: "json-verbose"), .jsonVerbose)
+    }
 }

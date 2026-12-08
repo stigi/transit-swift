@@ -21,15 +21,20 @@ public struct TransitReader: Sendable {
     /// Tags whose handling is fixed by the specification.
     public static let groundTags: Set<String> = ["_", "s", "?", "i", "d", "b", "'", "array", "map"]
 
-    public let format: TransitFormat
-    public let handlers: [String: TransitReadHandler]
-    public let defaultHandler: TransitDefaultReadHandler?
+    public var format: TransitFormat
+    /// Read handlers by tag. Handlers for ground tags (``groundTags``) are dropped.
+    public var handlers: [String: TransitReadHandler] {
+        didSet { handlers = handlers.filter { !Self.groundTags.contains($0.key) } }
+    }
+    /// Called for tags with no handler. When nil, such values are returned
+    /// as ``TransitValue/tagged(_:)``.
+    public var defaultHandler: TransitDefaultReadHandler?
     /// Deepest nesting of arrays and maps accepted, to bound stack use on hostile input.
-    public let maxDepth: Int
+    public var maxDepth: Int
     /// Whether keywords and symbols must follow the EDN rules (``Keyword/isValid(_:)``,
     /// ``Symbol/isValid(_:)``). Off by default, because Clojure writes any
     /// keyword it is given.
-    public let validatesNames: Bool
+    public var validatesNames: Bool
 
     /// - Parameters:
     ///   - handlers: Read handlers by tag. They take precedence over the built-in

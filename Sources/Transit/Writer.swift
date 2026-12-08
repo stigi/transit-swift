@@ -1,12 +1,14 @@
 import Foundation
 
-/// The three Transit encodings.
+/// The three Transit encodings. The raw values are the names the
+/// specification and the other implementations use: `json`,
+/// `json-verbose` and `msgpack`.
 public enum TransitFormat: String, Sendable, CaseIterable {
     /// JSON with caching; maps are written as `["^ ", k, v, ...]`.
     case json
     /// JSON without caching; maps are JSON objects and dates are RFC 3339 strings.
     /// Meant for people to read: prefer ``json`` on the wire.
-    case jsonVerbose
+    case jsonVerbose = "json-verbose"
     /// MessagePack with caching.
     case msgpack
 
@@ -29,11 +31,11 @@ public enum TransitFormat: String, Sendable, CaseIterable {
 /// A writer holds no state between calls, so one instance can be shared
 /// across threads. Every top-level value starts with an empty cache.
 public struct TransitWriter: Sendable {
-    public let format: TransitFormat
+    public var format: TransitFormat
     /// Whether keywords and symbols must follow the EDN rules (``Keyword/isValid(_:)``,
     /// ``Symbol/isValid(_:)``). When on, writing a name that breaks them throws
     /// ``TransitError/invalidKeyword(_:)`` or ``TransitError/invalidSymbol(_:)``.
-    public let validatesNames: Bool
+    public var validatesNames: Bool
 
     public init(format: TransitFormat = .json, validatesNames: Bool = false) {
         self.format = format
