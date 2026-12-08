@@ -6,6 +6,10 @@ import Foundation
 /// and built-in extension type of the specification has its own case.
 /// Values with a tag the reader does not know arrive as ``tagged(_:)`` and
 /// are written back unchanged, so unknown data roundtrips.
+// Every case is indirect on purpose: a value is then one pointer, and copying
+// it is one retain. Without `indirect` the enum is a large multi-payload
+// value whose copies switch on the case to retain the payload; reading and
+// decoding ran about three times slower that way.
 public indirect enum TransitValue: Sendable {
     // Ground types
     case null
