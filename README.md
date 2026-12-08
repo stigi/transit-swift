@@ -117,6 +117,9 @@ let todo = try TransitDecoder(keyDecodingStrategy: .kebabCase).decode(Todo.self,
   sets for arrays, and integers for floating-point numbers.
 - `TransitValue`, `Link` and `TaggedValue` can be properties, so a struct can
   carry parts it doesn't model.
+- `encode(_:)` writes straight to bytes, in the order `encode(to:)` encodes
+  properties, so a struct always produces the same output.
+  `encodeToTransitValue(_:)` returns a `TransitValue` instead.
 
 ### Extension types
 
@@ -175,7 +178,7 @@ swift test -c release --filter TransitPerformanceTests          # performance, o
 bin/verify                                                      # transit-format's verifier
 ```
 
-`Tests/TransitTests` contains 147 tests:
+`Tests/TransitTests` contains 161 tests:
 
 - **Exemplars** (`ExemplarTests`): all 67 files from `transit-format/examples/0.8/simple` in all three encodings,
   checked against values rebuilt independently from `exemplar.clj`. Also roundtrip,
@@ -193,6 +196,8 @@ bin/verify                                                      # transit-format
   cmap keys, invalid representations, and the Codable bridge.
 - **Codable** (`CodableTests`): roundtrips in every format and key strategy, the Transit types
   each Swift type becomes, Clojure-shaped input, coding paths in errors, inheritance, and `userInfo`.
+  `StreamingEncoderTests` checks that writing straight to bytes gives the same values as building
+  a tree, including nested containers filled out of order and exact MessagePack headers.
 - **Generative** (`GenerativeTests`): thousands of random values covering every case, roundtripped through
   every format and converted between them, plus a fuzz test that corrupts valid encodings.
 
@@ -214,14 +219,14 @@ without any Transit decoding, for reference.
 
 ```
 data set   format        size      read     write   JSONSerialization
-example    json            53K       138       155                 203
-example    msgpack         34K       133       111
-records    json           1.0M       131       177                 183
-records    msgpack        695K       129       153
-numbers    json           3.3M       325       332                 247
-numbers    msgpack        1.6M       395       700
-strings    json           1.5M       432       589                 228
-strings    msgpack        1.3M       610       812
+example    json            53K       194       152                 203
+example    msgpack         34K       138       114
+records    json           1.0M       179       177                 175
+records    msgpack        695K       135       165
+numbers    json           3.3M       321       330                 249
+numbers    msgpack        1.6M       405       720
+strings    json           1.5M       450       626                 237
+strings    msgpack        1.3M       617       834
 ```
 
 (MB/s. `records` holds 5,000 typical API records with keyword keys, UUIDs,
@@ -233,11 +238,15 @@ dates and sets.)
 
 ```
 coder                          size    encode    decode
-TransitEncoder json           1028K       295       283
-TransitEncoder jsonVerbose    1366K       290       210
-TransitEncoder msgpack         695K       335       339
-JSONEncoder (Foundation)      1099K       379       390
+TransitEncoder json           1028K       407       391
+TransitEncoder jsonVerbose    1366K       379       268
+TransitEncoder msgpack         695K       478       411
+JSONEncoder (Foundation)      1099K       363       387
 ```
+
+The encoder writes bytes directly. The decoder reads a `TransitValue` tree
+first, which the report times separately: parsing runs at about 980K
+records/s and decoding the structs from the tree at about 680K.
 
 ## Layout
 
@@ -254,7 +263,8 @@ Sources/Transit/
   Cache.swift              cache codes, read and write caches
   TransitDate.swift        millisecond and RFC 3339 date conversion
   Convertible.swift        TransitValueConvertible / TransitValueDecodable
-  Codable.swift            TransitEncoder / TransitDecoder
+  Codable.swift            TransitEncoder / TransitDecoder, tree encoder
+  StreamingEncoder.swift   TransitEncoder.encode writing straight to bytes
 Sources/transit-roundtrip  stdin→stdout roundtrip tool for bin/verify
 Tests/Exemplars            copy of transit-format's examples/0.8
 ```

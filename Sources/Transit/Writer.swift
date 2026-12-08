@@ -326,3 +326,77 @@ struct Marshaler<E: Emitter> {
         }
     }
 }
+
+// MARK: - Writing from Encodable values
+
+/// Entry points for ``TransitEncoder``, which writes containers as `Encodable`
+/// values produce them, before their size is known.
+extension Marshaler {
+    /// Starts a top-level value: a fresh cache.
+    mutating func beginTop() { cache = WriteCache() }
+
+    /// Starts a map whose keys are all stringable (see `isStringable`).
+    mutating func beginMapUncounted() -> Int {
+        if msgpack || verbose { return emitter.beginMapUncounted() }
+        let token = emitter.beginArrayUncounted()
+        emitter.emitString("^ ")
+        return token
+    }
+
+    mutating func endMapUncounted(_ token: Int, entries: Int) {
+        if msgpack || verbose {
+            emitter.endMapUncounted(token, count: entries)
+        } else {
+            emitter.endArrayUncounted(token, count: 2 * entries + 1)
+        }
+    }
+
+    /// Starts a map of `entries` entries whose keys are all stringable.
+    mutating func beginMap(entries: Int) {
+        if msgpack || verbose {
+            emitter.beginMap(count: entries)
+        } else {
+            emitter.beginArray(count: 2 * entries + 1)
+            emitter.emitString("^ ")
+        }
+    }
+
+    mutating func endMap() {
+        if msgpack || verbose { emitter.endMap() } else { emitter.endArray() }
+    }
+
+    /// `["~#tag", ` or `{"~#tag": `; the representation follows, then ``endTag()``.
+    mutating func beginTag(_ tag: String) {
+        if verbose {
+            emitter.beginMap(count: 1)
+            emitString("~#" + tag, asMapKey: true)
+        } else {
+            emitter.beginArray(count: 2)
+            emitString("~#" + tag, asMapKey: false)
+        }
+    }
+
+    mutating func endTag() {
+        if verbose { emitter.endMap() } else { emitter.endArray() }
+    }
+
+    /// Writes a map key already in string form, as from ``keyString(_:)``.
+    @inline(__always)
+    mutating func emitKeyString(_ s: String) { emitString(s, asMapKey: true) }
+
+    /// The string a keyword or string map key is written as, so it can be
+    /// computed once per property name. Nil for other keys.
+    func keyString(_ key: TransitValue) throws -> String? {
+        switch key {
+        case let .keyword(k):
+            if validatesNames && !k.isValid { throw TransitError.invalidKeyword(k.rawValue) }
+            return "~:" + k.rawValue
+        case let .string(s):
+            return Self.escape(s)
+        default:
+            return nil
+        }
+    }
+
+    static func isStringableKey(_ v: TransitValue) -> Bool { isStringable(v) }
+}

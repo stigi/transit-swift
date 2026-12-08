@@ -242,7 +242,7 @@ struct ValueDecoder {
         case UInt8(ascii: "r"):
             return .uri(TransitURI(str()))
         case UInt8(ascii: "u"):
-            guard let u = UUID(uuidString: str()) else { throw invalid() }
+            guard let u = parseUUID(rest) else { throw invalid() }
             return .uuid(u)
         case UInt8(ascii: "b"):
             guard let data = Data(base64Encoded: str(), options: .ignoreUnknownCharacters) else { throw invalid() }
@@ -300,7 +300,7 @@ struct ValueDecoder {
                 guard halves.count == 2, case let .int(hi) = halves[0], case let .int(lo) = halves[1] else { throw invalid() }
                 return .uuid(Self.uuid(hi: hi, lo: lo))
             case let .string(s):
-                guard let u = UUID(uuidString: s) else { throw invalid() }
+                guard let u = parseUUID(s) else { throw invalid() }
                 return .uuid(u)
             default:
                 throw invalid()
@@ -364,4 +364,40 @@ func parseInt64(_ b: UnsafeRawBufferPointer) -> Int64? {
     }
     if negative { return v }
     return v == .min ? nil : -v
+}
+
+/// Parses the canonical form `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`, in either
+/// case: what `UUID(uuidString:)` accepts, without its per-byte `strtoul`.
+func parseUUID(_ s: UnsafeRawBufferPointer) -> UUID? {
+    guard s.count == 36 else { return nil }
+    var bytes: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    let ok = withUnsafeMutableBytes(of: &bytes) { out -> Bool in
+        var i = 0
+        for j in 0..<16 {
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                guard s[i] == UInt8(ascii: "-") else { return false }
+                i += 1
+            }
+            guard let hi = hexValue(s[i]), let lo = hexValue(s[i + 1]) else { return false }
+            out[j] = hi << 4 | lo
+            i += 2
+        }
+        return true
+    }
+    return ok ? UUID(uuid: bytes) : nil
+}
+
+func parseUUID(_ s: String) -> UUID? {
+    var s = s
+    return s.withUTF8 { parseUUID(UnsafeRawBufferPointer($0)) }
+}
+
+@inline(__always)
+private func hexValue(_ c: UInt8) -> UInt8? {
+    switch c {
+    case UInt8(ascii: "0")...UInt8(ascii: "9"): return c &- UInt8(ascii: "0")
+    case UInt8(ascii: "a")...UInt8(ascii: "f"): return c &- UInt8(ascii: "a") &+ 10
+    case UInt8(ascii: "A")...UInt8(ascii: "F"): return c &- UInt8(ascii: "A") &+ 10
+    default: return nil
+    }
 }

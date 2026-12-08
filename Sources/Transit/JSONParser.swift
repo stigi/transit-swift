@@ -9,6 +9,9 @@ struct JSONParser {
     var decoder: ValueDecoder
     /// Reused for strings that contain escape sequences.
     private var scratch: [UInt8] = []
+    /// Entries of the maps being parsed, innermost last. Each map is built
+    /// once its size is known, rather than growing a dictionary entry by entry.
+    private var pairs: [(TransitValue, TransitValue)] = []
 
     init(_ bytes: UnsafeRawBufferPointer, decoder: ValueDecoder) {
         self.b = bytes
@@ -140,13 +143,21 @@ struct JSONParser {
 
     /// The rest of `["^ ", k1, v1, ...]`.
     private mutating func parseMapAsArray() throws -> TransitValue {
-        var m: [TransitValue: TransitValue] = [:]
+        let start = pairs.count
         while try more(UInt8(ascii: "]")) {
             let k = try parseValue(asMapKey: true)
             try expect(UInt8(ascii: ","))
-            m[k] = try parseValue()
+            pairs.append((k, try parseValue()))
         }
-        return .map(m)
+        return .map(takeMap(from: start))
+    }
+
+    /// The map of the entries from `start` on, which it removes.
+    private mutating func takeMap(from start: Int) -> [TransitValue: TransitValue] {
+        var m = [TransitValue: TransitValue](minimumCapacity: pairs.count - start)
+        for i in start..<pairs.count { m[pairs[i].0] = pairs[i].1 }
+        pairs.removeSubrange(start...)
+        return m
     }
 
     private mutating func parseObject() throws -> TransitValue {
@@ -157,7 +168,7 @@ struct JSONParser {
             i += 1
             return .map([:])
         }
-        var m: [TransitValue: TransitValue] = [:]
+        let start = pairs.count
         var first = true
         repeat {
             guard try peek() == UInt8(ascii: "\"") else { throw error("Expected string key") }
@@ -178,9 +189,9 @@ struct JSONParser {
             }
             first = false
             try expect(UInt8(ascii: ":"))
-            m[key] = try parseValue()
+            pairs.append((key, try parseValue()))
         } while try more(UInt8(ascii: "}"))
-        return .map(m)
+        return .map(takeMap(from: start))
     }
 
     private mutating func parseString(asMapKey: Bool) throws -> ParsedString {

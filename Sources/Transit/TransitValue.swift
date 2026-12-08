@@ -40,7 +40,18 @@ public indirect enum TransitValue: Sendable {
 // MARK: - Equatable & Hashable
 
 extension TransitValue: Hashable {
+    // Map keys are nearly always keywords or strings, so those are handled
+    // first, in a function small enough to stay cheap; the full switch needs
+    // a large stack frame.
+    @inline(__always)
     public static func == (lhs: TransitValue, rhs: TransitValue) -> Bool {
+        if case let .keyword(a) = lhs, case let .keyword(b) = rhs { return a == b }
+        if case let .string(a) = lhs, case let .string(b) = rhs { return a == b }
+        return equalSlow(lhs, rhs)
+    }
+
+    @inline(never)
+    private static func equalSlow(_ lhs: TransitValue, _ rhs: TransitValue) -> Bool {
         switch (lhs, rhs) {
         case (.null, .null): return true
         case let (.bool(a), .bool(b)): return a == b
@@ -69,7 +80,18 @@ extension TransitValue: Hashable {
         }
     }
 
+    @inline(__always)
     public func hash(into hasher: inout Hasher) {
+        if case let .keyword(v) = self {
+            hasher.combine(8)
+            hasher.combine(v)
+        } else {
+            hashSlow(into: &hasher)
+        }
+    }
+
+    @inline(never)
+    private func hashSlow(into hasher: inout Hasher) {
         switch self {
         case .null: hasher.combine(0)
         case let .bool(v): hasher.combine(1); hasher.combine(v)

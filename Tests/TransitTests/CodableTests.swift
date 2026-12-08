@@ -334,3 +334,238 @@ final class CodableTests: XCTestCase {
         XCTAssertEqual(try TransitDecoder().decode(Owner.self, from: TransitWriter().write(read)), owner)
     }
 }
+
+/// `TransitEncoder.encode` writes straight to bytes; `encodeToTransitValue`
+/// builds a tree. Both must produce the same value for everything.
+final class StreamingEncoderTests: XCTestCase {
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    private enum K: String, CodingKey { case a, b, x, y }
+    private func kw(_ s: String) -> TransitValue { .keyword(Keyword(s)) }
+
+    /// Streams `value` in every format and key strategy and checks that the
+    /// bytes read back as the tree encoder's value.
+    private func assertMatchesTree<T: Encodable>(_ value: T, file: StaticString = #filePath, line: UInt = #line) throws {
+        let strategies: [TransitEncoder.KeyEncodingStrategy] = [.keyword, .kebabCaseKeyword, .string]
+        for format in TransitFormat.allCases {
+            for strategy in strategies {
+                let encoder = TransitEncoder(format: format, keyEncodingStrategy: strategy)
+                let tree = try encoder.encodeToTransitValue(value)
+                let streamed = try TransitReader(format: format).read(encoder.encode(value))
+                XCTAssertEqual(streamed, tree, "\(format) \(strategy)", file: file, line: line)
+            }
+        }
+    }
+
+    func testMatchesTreeEncoder() throws {
+        try assertMatchesTree(sampleTodo())
+        try assertMatchesTree([sampleTodo(), sampleTodo()])
+        try assertMatchesTree(["a": [1, 2], "b": []])
+        try assertMatchesTree([[1, 2]: "composite keys make a cmap", [3]: "x"])
+        try assertMatchesTree(Set([Keyword("a"), Keyword("b")]))
+        try assertMatchesTree([Optional(1), nil, 3])
+    }
+
+    func testTopLevelScalarsAreQuoted() throws {
+        struct Wrapper: Encodable {
+            var inner: Owner
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.singleValueContainer()
+                try c.encode(inner)
+            }
+        }
+        struct ScalarWrapper: Encodable {
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.singleValueContainer()
+                try c.encode("s")
+            }
+        }
+        for value in [42, "s", Int?.none, Keyword("k"), Date(timeIntervalSince1970: 1), UUID(), Status.open, ScalarWrapper(),
+                      Wrapper(inner: Owner(id: 1, name: "a"))] as [any Encodable] {
+            try assertMatchesTree(value)
+        }
+        XCTAssertEqual(String(decoding: try TransitEncoder().encode(ScalarWrapper()), as: UTF8.self), #"["~#'","s"]"#)
+        XCTAssertEqual(String(decoding: try TransitEncoder().encode(Status.done), as: UTF8.self), #"["~#'","done"]"#)
+        XCTAssertEqual(String(decoding: try TransitEncoder().encode(Int?.none), as: UTF8.self), #"["~#'",null]"#)
+    }
+
+    func testPropertiesAreWrittenInOrder() throws {
+        struct S: Encodable { var b = 1; var a = 2; var c = [3] }
+        let encoder = TransitEncoder()
+        XCTAssertEqual(String(decoding: try encoder.encode(S()), as: UTF8.self), #"["^ ","~:b",1,"~:a",2,"~:c",[3]]"#)
+        // Without dictionaries or sets, whose order Swift varies between
+        // instances, the same value gives the same bytes.
+        let owners = [Owner(id: 1, name: "a"), Owner(id: 2, name: "b")]
+        XCTAssertEqual(try encoder.encode(owners), try encoder.encode(owners.map { $0 }))
+    }
+
+    func testNestedContainersFilledOutOfOrder() throws {
+        struct S: Encodable {
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: K.self)
+                var a = c.nestedContainer(keyedBy: K.self, forKey: .a)
+                var b = c.nestedUnkeyedContainer(forKey: .b)
+                try c.encode(1, forKey: .x)
+                try b.encode("b1")
+                try a.encode(2, forKey: .x)
+                try b.encode("b2")
+                try c.encode("late", forKey: .y)
+                var sup = c.superEncoder().container(keyedBy: K.self)
+                try sup.encode(3, forKey: .x)
+            }
+        }
+        try assertMatchesTree(S())
+        XCTAssertEqual(try TransitReader().read(TransitEncoder().encode(S())),
+                       [kw("a"): [kw("x"): 2], kw("b"): ["b1", "b2"], kw("x"): 1, kw("y"): "late", kw("super"): [kw("x"): 3]])
+    }
+
+    func testUnkeyedNestedContainersKeepOrder() throws {
+        struct S: Encodable {
+            func encode(to encoder: Encoder) throws {
+                var u = encoder.unkeyedContainer()
+                try u.encode(1)
+                var n = u.nestedUnkeyedContainer()
+                try u.encode(2)
+                try n.encode("n")
+                var k = u.nestedContainer(keyedBy: K.self)
+                try u.encode(Owner(id: 4, name: "d"))
+                try k.encode(5, forKey: .x)
+                var s = u.superEncoder().singleValueContainer()
+                try s.encode("sup")
+                precondition(u.count == 6)
+            }
+        }
+        try assertMatchesTree(S())
+        XCTAssertEqual(try TransitReader(format: .msgpack).read(TransitEncoder(format: .msgpack).encode(S())),
+                       [1, ["n"], 2, [kw("x"): 5], [kw("id"): 4, kw("name"): "d"], "sup"])
+    }
+
+    func testSubclassSharingTheContainer() throws {
+        class Base: Encodable {
+            var id = 1
+            private enum CodingKeys: String, CodingKey { case id }
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(id, forKey: .id)
+            }
+        }
+        final class Child: Base {
+            var name = "c"
+            private enum CodingKeys: String, CodingKey { case name }
+            override func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(name, forKey: .name)
+                try super.encode(to: encoder)
+            }
+        }
+        try assertMatchesTree(Child())
+        XCTAssertEqual(try TransitReader().read(TransitEncoder().encode(Child())), [kw("name"): "c", kw("id"): 1])
+    }
+
+    /// MessagePack headers are fixed up once the size is known, including when
+    /// they outgrow the one byte reserved for them; the bytes must be what
+    /// the writer produces with the size known up front.
+    func testMessagePackHeadersAreExact() throws {
+        let writer = TransitWriter(format: .msgpack)
+        let encoder = TransitEncoder(format: .msgpack)
+        for n in [0, 1, 15, 16, 255, 65_535, 65_536, 70_000] {
+            let ints = (0..<n).map { $0 % 300 }
+            XCTAssertEqual(try encoder.encode(ints), try writer.write(.array(ints.map { .int(Int64($0)) })), "\(n)")
+            let nested = [Array(0..<15), Array(0..<16), [], Array(0..<n % 40)]
+            XCTAssertEqual(try encoder.encode(nested),
+                           try writer.write(.array(nested.map { .array($0.map { .int(Int64($0)) }) })), "nested \(n)")
+        }
+    }
+
+    func testLargeKeyedContainers() throws {
+        struct Many: Encodable {
+            var n: Int
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: AnyKey.self)
+                for i in 0..<n { try c.encode(i, forKey: AnyKey(stringValue: "k\(i)")) }
+            }
+        }
+        for n in [15, 16, 70_000] {
+            for format in TransitFormat.allCases {
+                let value = try TransitReader(format: format).read(TransitEncoder(format: format).encode(Many(n: n)))
+                XCTAssertEqual(value.mapValue?.count, n, "\(format) \(n)")
+                XCTAssertEqual(value[keyword: "k\(n - 1)"], .int(Int64(n - 1)))
+            }
+        }
+    }
+
+    func testCustomKeysStillWork() throws {
+        struct S: Encodable { var a = 1; var b = 2 }
+        let encoder = TransitEncoder(keyEncodingStrategy: .custom { [.string($0)] })
+        let value = try TransitReader().read(encoder.encode(S()))
+        XCTAssertEqual(value, .map([["a"]: 1, ["b"]: 2]), "composite custom keys make a cmap")
+    }
+
+    func testKeyNamesAreValidated() throws {
+        struct S: Encodable {
+            var v = 1
+            enum CodingKeys: String, CodingKey { case v = "not valid" }
+        }
+        XCTAssertThrowsError(try TransitEncoder(validatesNames: true).encode(S()))
+        XCTAssertNoThrow(try TransitEncoder().encode(S()))
+    }
+
+    func testErrorsCarryTheCodingPath() throws {
+        struct Inner: Encodable { var price: Decimal }
+        struct Outer: Encodable { var items: [Inner] }
+        XCTAssertThrowsError(try TransitEncoder().encode(Outer(items: [Inner(price: 1), Inner(price: .nan)]))) { error in
+            guard case let EncodingError.invalidValue(_, context) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(context.codingPath.map(\.stringValue), ["items", "Index 1", "price"])
+        }
+    }
+
+    func testTransitValuesThroughDelegatingEncoders() throws {
+        struct Delegating: Encodable {
+            var value: TransitValue
+            func encode(to encoder: Encoder) throws { try value.encode(to: encoder) }
+        }
+        try assertMatchesTree(Delegating(value: [kw("a"): .list([1])]))
+        try assertMatchesTree([Delegating(value: 1), Delegating(value: .tagged(TaggedValue(tag: "p", rep: [1])))])
+    }
+
+    func testDecodeIfPresent() throws {
+        struct S: Decodable { var a: Int?; var b: String?; var c: Owner? }
+        let decoder = TransitDecoder()
+        let s = try decoder.decode(S.self, from: [kw("a"): 1, kw("b"): .null])
+        XCTAssertEqual(s.a, 1)
+        XCTAssertNil(s.b, "null")
+        XCTAssertNil(s.c, "missing")
+        XCTAssertThrowsError(try decoder.decode(S.self, from: [kw("a"): "x"]), "present but the wrong type")
+    }
+
+    func testUUIDParsing() {
+        var rng = SystemRandomNumberGenerator()
+        var inputs = ["", "x", "5A2CBEA3-E8C6-428B-B525-21239370DD55", "5a2cbea3-e8c6-428b-b525-21239370dd55",
+                      "5a2cbea3e8c6428bb52521239370dd55", "5a2cbea3-e8c6-428b-b525-21239370dd5", "{5a2cbea3-e8c6-428b-b525-21239370dd55}"]
+        for _ in 0..<2000 {
+            var chars = Array(UUID().uuidString)
+            if Bool.random(using: &rng) { chars = Array(String(chars).lowercased()) }
+            if Int.random(in: 0..<3, using: &rng) == 0 {
+                chars[Int.random(in: 0..<chars.count, using: &rng)] = Array("0aF-gz /")[Int.random(in: 0..<8, using: &rng)]
+            }
+            inputs.append(String(chars))
+        }
+        // Foundation on Linux accepts some malformed strings (and makes up a
+        // value), so the reference is the canonical form, checked by hand.
+        func canonical(_ s: String) -> Bool {
+            let chars = Array(s.utf8)
+            return chars.count == 36 && chars.indices.allSatisfy { i in
+                [8, 13, 18, 23].contains(i) ? chars[i] == UInt8(ascii: "-")
+                    : (Character(Unicode.Scalar(chars[i])).isHexDigit && chars[i] < 0x80)
+            }
+        }
+        for s in inputs {
+            XCTAssertEqual(parseUUID(s), canonical(s) ? UUID(uuidString: s) : nil, s)
+        }
+    }
+}

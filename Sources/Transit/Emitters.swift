@@ -12,6 +12,12 @@ protocol Emitter {
     mutating func endArray()
     mutating func beginMap(count: Int)
     mutating func endMap()
+    /// An array or map whose size is known only at its end, for writing
+    /// straight from `Encodable` values. `begin` returns a token for `end`.
+    mutating func beginArrayUncounted() -> Int
+    mutating func endArrayUncounted(_ token: Int, count: Int)
+    mutating func beginMapUncounted() -> Int
+    mutating func endMapUncounted(_ token: Int, count: Int)
     /// Separates top-level values in a stream.
     mutating func endTopLevelValue()
 }
@@ -124,6 +130,11 @@ struct JSONEmitter: Emitter {
         bytes.append(UInt8(ascii: "}"))
     }
 
+    mutating func beginArrayUncounted() -> Int { beginArray(count: 0); return 0 }
+    mutating func endArrayUncounted(_ token: Int, count: Int) { endArray() }
+    mutating func beginMapUncounted() -> Int { beginMap(count: 0); return 0 }
+    mutating func endMapUncounted(_ token: Int, count: Int) { endMap() }
+
     mutating func endTopLevelValue() {
         bytes.append(UInt8(ascii: "\n"))
     }
@@ -227,6 +238,33 @@ struct MessagePackEmitter: Emitter {
     }
 
     mutating func endMap() {}
+
+    // The header goes in front of the elements, so a one-byte fix header is
+    // reserved and fixed up at the end. Containers of 16 or more elements
+    // need a longer header and move their contents to make room, which keeps
+    // the output identical to writing with the count known.
+    mutating func beginArrayUncounted() -> Int { bytes.append(0x90); return bytes.count - 1 }
+    mutating func beginMapUncounted() -> Int { bytes.append(0x80); return bytes.count - 1 }
+
+    mutating func endArrayUncounted(_ token: Int, count: Int) {
+        patchHeader(at: token, count: count, fix: 0x90, size16: 0xDC, size32: 0xDD)
+    }
+
+    mutating func endMapUncounted(_ token: Int, count: Int) {
+        patchHeader(at: token, count: count, fix: 0x80, size16: 0xDE, size32: 0xDF)
+    }
+
+    private mutating func patchHeader(at token: Int, count: Int, fix: UInt8, size16: UInt8, size32: UInt8) {
+        if count <= 15 {
+            bytes[token] = fix | UInt8(count)
+        } else if count <= 0xFFFF {
+            let n = UInt16(count).bigEndian
+            withUnsafeBytes(of: n) { bytes.replaceSubrange(token..<(token + 1), with: [size16, $0[0], $0[1]]) }
+        } else {
+            let n = UInt32(count).bigEndian
+            withUnsafeBytes(of: n) { bytes.replaceSubrange(token..<(token + 1), with: [size32, $0[0], $0[1], $0[2], $0[3]]) }
+        }
+    }
 
     mutating func endTopLevelValue() {}
 
