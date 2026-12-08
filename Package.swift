@@ -11,10 +11,12 @@ let package = Package(
     ],
     products: [
         .library(name: "Transit", targets: ["Transit"]),
-        .executable(name: "transit-roundtrip", targets: ["transit-roundtrip"]),
     ],
     targets: [
         .target(name: "Transit"),
+        // Used by bin/verify. Not a product, so packages that depend on
+        // Transit don't see it; `swift build --product transit-roundtrip`
+        // still builds it here.
         .executableTarget(name: "transit-roundtrip", dependencies: ["Transit"]),
         .testTarget(
             name: "TransitTests",
