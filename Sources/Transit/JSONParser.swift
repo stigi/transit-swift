@@ -2,20 +2,19 @@ import Foundation
 
 /// A JSON parser that decodes Transit as it goes, without building an
 /// intermediate JSON tree. Handles both JSON and JSON-Verbose.
-struct JSONParser {
+struct JSONParser<Builder: ValueBuilder> {
     private let b: UnsafeRawBufferPointer
     private var i = 0
     private var depth = 0
     var decoder: ValueDecoder
+    var builder: Builder
     /// Reused for strings that contain escape sequences.
     private var scratch: [UInt8] = []
-    /// Entries of the maps being parsed, innermost last. Each map is built
-    /// once its size is known, rather than growing a dictionary entry by entry.
-    private var pairs: [(TransitValue, TransitValue)] = []
 
-    init(_ bytes: UnsafeRawBufferPointer, decoder: ValueDecoder) {
+    init(_ bytes: UnsafeRawBufferPointer, decoder: ValueDecoder, builder: Builder) {
         self.b = bytes
         self.decoder = decoder
+        self.builder = builder
     }
 
     var position: Int { i }
@@ -29,7 +28,7 @@ struct JSONParser {
         return i >= b.count
     }
 
-    mutating func readTopLevel() throws -> TransitValue {
+    mutating func readTopLevel() throws -> Builder.Node {
         decoder.resetCache()
         return try parseValue()
     }
@@ -68,13 +67,13 @@ struct JSONParser {
         throw error("Expected ',' or '\(Character(UnicodeScalar(close)))'")
     }
 
-    private mutating func parseValue(asMapKey: Bool = false) throws -> TransitValue {
+    private mutating func parseValue(asMapKey: Bool = false) throws -> Builder.Node {
         switch try peek() {
         case UInt8(ascii: "\""):
             switch try parseString(asMapKey: asMapKey) {
-            case let .value(v): return v
+            case let .value(v): return builder.value(v)
             case let .tag(t): throw TransitError.invalidTag(t)
-            case .mapMarker: return .string("^ ")
+            case .mapMarker: return builder.value(.string("^ "))
             }
         case UInt8(ascii: "["):
             return try parseArray()
@@ -82,13 +81,13 @@ struct JSONParser {
             return try parseObject()
         case UInt8(ascii: "t"):
             try literal("true")
-            return .bool(true)
+            return builder.bool(true)
         case UInt8(ascii: "f"):
             try literal("false")
-            return .bool(false)
+            return builder.bool(false)
         case UInt8(ascii: "n"):
             try literal("null")
-            return .null
+            return builder.null()
         default:
             return try parseNumber()
         }
@@ -109,89 +108,95 @@ struct JSONParser {
         if depth > decoder.maxDepth { throw TransitError.nestingTooDeep(limit: decoder.maxDepth) }
     }
 
-    private mutating func parseArray() throws -> TransitValue {
+    private mutating func parseArray() throws -> Builder.Node {
         i += 1 // [
         try enter()
         defer { depth -= 1 }
         if try peek() == UInt8(ascii: "]") {
             i += 1
-            return .array([])
+            return builder.endArray(builder.beginArray(capacity: 0))
         }
 
-        var elements: [TransitValue] = []
+        var elements: Builder.ArrayState
         if b[i] == UInt8(ascii: "\"") {
             switch try parseString(asMapKey: false) {
             case .mapMarker:
                 return try parseMapAsArray()
             case let .tag(tag):
                 try expect(UInt8(ascii: ","))
+                let state = builder.beginTagged()
                 let rep = try parseValue()
                 try expect(UInt8(ascii: "]"))
-                return try decoder.decodeTagged(tag, rep)
+                let decoder = self.decoder
+                return try builder.endTagged(tag, state, rep: rep, decoder: decoder)
             case let .value(v):
-                elements.append(v)
+                elements = builder.beginArray(capacity: 0)
+                let first = builder.value(v)
+                builder.append(first, to: &elements)
             }
         } else {
-            elements.append(try parseValue())
+            elements = builder.beginArray(capacity: 0)
+            let first = try parseValue()
+            builder.append(first, to: &elements)
         }
 
         while try more(UInt8(ascii: "]")) {
-            elements.append(try parseValue())
+            let element = try parseValue()
+            builder.append(element, to: &elements)
         }
-        return .array(elements)
+        return builder.endArray(elements)
     }
 
     /// The rest of `["^ ", k1, v1, ...]`.
-    private mutating func parseMapAsArray() throws -> TransitValue {
-        let start = pairs.count
+    private mutating func parseMapAsArray() throws -> Builder.Node {
+        var entries = builder.beginMap(capacity: 0)
         while try more(UInt8(ascii: "]")) {
             let k = try parseValue(asMapKey: true)
             try expect(UInt8(ascii: ","))
-            pairs.append((k, try parseValue()))
+            let v = try parseValue()
+            builder.append(key: k, value: v, to: &entries)
         }
-        return .map(takeMap(from: start))
+        return builder.endMap(entries)
     }
 
-    /// The map of the entries from `start` on, which it removes.
-    private mutating func takeMap(from start: Int) -> [TransitValue: TransitValue] {
-        var m = [TransitValue: TransitValue](minimumCapacity: pairs.count - start)
-        for i in start..<pairs.count { m[pairs[i].0] = pairs[i].1 }
-        pairs.removeSubrange(start...)
-        return m
+    private mutating func objectKey() throws -> ParsedString {
+        guard try peek() == UInt8(ascii: "\"") else { throw error("Expected string key") }
+        return try parseString(asMapKey: true)
     }
 
-    private mutating func parseObject() throws -> TransitValue {
+    private mutating func parseObject() throws -> Builder.Node {
         i += 1 // {
         try enter()
         defer { depth -= 1 }
         if try peek() == UInt8(ascii: "}") {
             i += 1
-            return .map([:])
+            return builder.endMap(builder.beginMap(capacity: 0))
         }
-        let start = pairs.count
-        var first = true
-        repeat {
-            guard try peek() == UInt8(ascii: "\"") else { throw error("Expected string key") }
-            let key: TransitValue
-            switch try parseString(asMapKey: true) {
-            case let .tag(tag) where first:
-                // {"~#tag": rep}: a tagged value in verbose form.
-                try expect(UInt8(ascii: ":"))
-                let rep = try parseValue()
-                try expect(UInt8(ascii: "}"))
-                return try decoder.decodeTagged(tag, rep)
-            case let .tag(tag):
-                throw TransitError.invalidTag(tag)
-            case .mapMarker:
-                key = .string("^ ")
-            case let .value(v):
-                key = v
-            }
-            first = false
+        var parsed = try objectKey()
+        if case let .tag(tag) = parsed {
+            // {"~#tag": rep}: a tagged value in verbose form.
             try expect(UInt8(ascii: ":"))
-            pairs.append((key, try parseValue()))
-        } while try more(UInt8(ascii: "}"))
-        return .map(takeMap(from: start))
+            let state = builder.beginTagged()
+            let rep = try parseValue()
+            try expect(UInt8(ascii: "}"))
+            let decoder = self.decoder
+            return try builder.endTagged(tag, state, rep: rep, decoder: decoder)
+        }
+        var entries = builder.beginMap(capacity: 0)
+        while true {
+            let key: Builder.Node
+            switch parsed {
+            case let .tag(tag): throw TransitError.invalidTag(tag)
+            case .mapMarker: key = builder.value(.string("^ "))
+            case let .value(v): key = builder.value(v)
+            }
+            try expect(UInt8(ascii: ":"))
+            let value = try parseValue()
+            builder.append(key: key, value: value, to: &entries)
+            guard try more(UInt8(ascii: "}")) else { break }
+            parsed = try objectKey()
+        }
+        return builder.endMap(entries)
     }
 
     private mutating func parseString(asMapKey: Bool) throws -> ParsedString {
@@ -301,7 +306,7 @@ struct JSONParser {
         }
     }
 
-    private mutating func parseNumber() throws -> TransitValue {
+    private mutating func parseNumber() throws -> Builder.Node {
         let start = i
         if i < b.count && b[i] == UInt8(ascii: "-") { i += 1 }
         let intStart = i
@@ -325,11 +330,11 @@ struct JSONParser {
         }
         let text = UnsafeRawBufferPointer(rebasing: b[start..<i])
         if !isDouble {
-            if let v = parseInt64(text) { return .int(v) }
+            if let v = parseInt64(text) { return builder.int(v) }
             // Too large for Int64.
-            return .bigInt(BigInt(String(decoding: text, as: UTF8.self))!)
+            return builder.value(.bigInt(BigInt(String(decoding: text, as: UTF8.self))!))
         }
         guard let d = Double(String(decoding: text, as: UTF8.self)) else { throw error("Invalid number") }
-        return .double(d)
+        return builder.double(d)
     }
 }

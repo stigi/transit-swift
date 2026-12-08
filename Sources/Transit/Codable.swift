@@ -131,16 +131,25 @@ public struct TransitDecoder: Sendable {
     }
 
     /// Reads one top-level Transit value and decodes it as `T`.
+    ///
+    /// Decodes straight from the input: no ``TransitValue`` tree is built.
     public func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        let value = try TransitReader(format: format, validatesNames: validatesNames).read(data)
-        return try decode(type, from: value)
+        let tape = Tape(capacity: data.count / 8)
+        try TransitReader(format: format, validatesNames: validatesNames).read(data, into: tape)
+        return try decode(type, from: tape)
     }
 
     /// Decodes `T` from a value already read, for example with a ``TransitReader``
     /// that has custom handlers.
     public func decode<T: Decodable>(_ type: T.Type, from value: TransitValue) throws -> T {
-        try DecodingContext(keyStrategy: keyDecodingStrategy, userInfo: userInfo)
-            .decode(type, from: value, at: .root, key: nil)
+        let tape = Tape(capacity: 64)
+        tape.appendFlattened(value)
+        return try decode(type, from: tape)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from tape: Tape) throws -> T {
+        try DecodingContext(keyStrategy: keyDecodingStrategy, userInfo: userInfo, tape: tape)
+            .decode(type, at: 0, path: .root, key: nil)
     }
 }
 
@@ -195,12 +204,15 @@ struct TransitCodingKey: CodingKey {
 final class CodingPathNode: @unchecked Sendable {
     let parent: CodingPathNode?
     let key: CodingKey?
+    /// The number of keys in the path.
+    let depth: Int
 
     static let root = CodingPathNode(parent: nil, key: nil)
 
     private init(parent: CodingPathNode?, key: CodingKey?) {
         self.parent = parent
         self.key = key
+        depth = parent.map { $0.depth + 1 } ?? 0
     }
 
     func appending(_ key: CodingKey?) -> CodingPathNode {
@@ -239,6 +251,40 @@ func kebabCase(_ name: String) -> String {
         }
     }
     return String(out)
+}
+
+/// Whether `wire` is `kebabCase(name)`, compared without building it.
+func isKebabCase(_ wire: String, of name: String) -> Bool {
+    var wire = wire
+    var name = name
+    return wire.withUTF8 { w in name.withUTF8 { n in isKebabCase(w, of: n) } }
+}
+
+private func isKebabCase(_ w: UnsafeBufferPointer<UInt8>, of n: UnsafeBufferPointer<UInt8>) -> Bool {
+    @inline(__always) func upper(_ c: UInt8) -> Bool { c &- 0x41 < 26 }
+    @inline(__always) func lower(_ c: UInt8) -> Bool { c &- 0x61 < 26 }
+    @inline(__always) func digit(_ c: UInt8) -> Bool { c &- 0x30 < 10 }
+    // The kebab-case name is at least as long as the name.
+    guard w.count >= n.count else { return false }
+    var j = 0
+    for i in 0..<n.count {
+        let c = n[i]
+        if upper(c) {
+            if i > 0 {
+                let prev = n[i - 1]
+                let nextIsLower = i + 1 < n.count && lower(n[i + 1])
+                if lower(prev) || digit(prev) || (upper(prev) && nextIsLower) {
+                    guard j < w.count, w[j] == UInt8(ascii: "-") else { return false }
+                    j += 1
+                }
+            }
+            guard j < w.count, w[j] == c + 32 else { return false }
+        } else {
+            guard j < w.count, w[j] == c else { return false }
+        }
+        j += 1
+    }
+    return j == w.count
 }
 
 /// `due-date` → `dueDate`, for `allKeys` under ``TransitDecoder/KeyDecodingStrategy/kebabCase``.
@@ -607,591 +653,6 @@ struct TransitSingleValueEncodingContainer: SingleValueEncodingContainer {
 
     mutating func encode<T: Encodable>(_ value: T) throws {
         set(try context.encode(value, at: path, key: nil))
-    }
-}
-
-// MARK: - Decoding
-
-/// State for one call to `TransitDecoder.decode`.
-final class DecodingContext {
-    let keyStrategy: TransitDecoder.KeyDecodingStrategy
-    let userInfo: [CodingUserInfoKey: Any]
-
-    /// The wire keys a property name may be stored under.
-    private enum WireKeys {
-        /// A keyword (nil when no such keyword exists, so no map can hold
-        /// it) or else a string.
-        case names(keyword: TransitValue?, string: TransitValue)
-        case custom(TransitValue)
-    }
-
-    /// Wire keys by property name, so each name is converted and looked up
-    /// once. Caching a missing keyword is safe: every keyword in the input
-    /// exists for as long as the input does.
-    private var keyCache: [String: WireKeys] = [:]
-
-    init(keyStrategy: TransitDecoder.KeyDecodingStrategy, userInfo: [CodingUserInfoKey: Any]) {
-        self.keyStrategy = keyStrategy
-        self.userInfo = userInfo
-    }
-
-    private func wireKeys(_ name: String) -> WireKeys {
-        if let cached = keyCache[name] { return cached }
-        let keys: WireKeys
-        switch keyStrategy {
-        case .automatic, .kebabCase:
-            let wire = keyStrategy.isKebabCase ? kebabCase(name) : name
-            keys = .names(keyword: Keyword.existing(wire).map(TransitValue.keyword), string: .string(wire))
-        case let .custom(f):
-            keys = .custom(f(name))
-        }
-        keyCache[name] = keys
-        return keys
-    }
-
-    /// The value stored under `key` in `map`.
-    func lookup(_ key: CodingKey, in map: [TransitValue: TransitValue]) -> TransitValue? {
-        switch wireKeys(key.stringValue) {
-        case let .names(keyword, string):
-            if let keyword, let v = map[keyword] { return v }
-            return map[string]
-        case let .custom(k):
-            return map[k]
-        }
-    }
-
-    /// The property name for a key read from the wire, for `allKeys`.
-    func name(of key: TransitValue) -> String? {
-        let name: String
-        switch key {
-        case let .keyword(k): name = k.rawValue
-        case let .string(s): name = s
-        default: return nil
-        }
-        return keyStrategy.isKebabCase ? camelCase(name) : name
-    }
-
-    /// Decodes a `T` from `value`, found at `key` below `path`.
-    func decode<T: Decodable>(_ type: T.Type, from value: TransitValue, at path: CodingPathNode, key: CodingKey?) throws -> T {
-        if let native = try nativeValue(type, value, path, key) { return native }
-        let here = path.appending(key)
-        if let collection = T.self as? TransitCollectionDecodable.Type {
-            return try collection.decodeTransit(from: value, self, here) as! T
-        }
-        return try T(from: _TransitDecoder(context: self, path: here, value: value))
-    }
-
-    // Conversions for the primitive types, shared by `nativeValue` and the
-    // containers' non-generic `decode` methods.
-
-    func mismatch(_ type: Any.Type, _ value: TransitValue, _ path: CodingPathNode, _ key: CodingKey?) -> DecodingError {
-        let codingPath = path.appending(key).path
-        if value.isNull {
-            return .valueNotFound(type, .init(codingPath: codingPath, debugDescription: "Expected \(type) but found null"))
-        }
-        return .typeMismatch(type, .init(codingPath: codingPath, debugDescription: "Expected \(type) but found \(value.kindName)"))
-    }
-
-    @inline(__always)
-    func string(_ value: TransitValue, _ path: CodingPathNode, _ key: CodingKey?) throws -> String {
-        switch value {
-        case let .string(s): return s
-        case let .keyword(k): return k.rawValue
-        default: throw mismatch(String.self, value, path, key)
-        }
-    }
-
-    @inline(__always)
-    func bool(_ value: TransitValue, _ path: CodingPathNode, _ key: CodingKey?) throws -> Bool {
-        guard case let .bool(b) = value else { throw mismatch(Bool.self, value, path, key) }
-        return b
-    }
-
-    @inline(__always)
-    func integer<I: FixedWidthInteger>(_: I.Type, _ value: TransitValue, _ path: CodingPathNode, _ key: CodingKey?) throws -> I {
-        if case let .int(i) = value, let v = I(exactly: i) { return v }
-        return try integerSlow(I.self, value, path, key)
-    }
-
-    private func integerSlow<I: FixedWidthInteger>(_: I.Type, _ value: TransitValue, _ path: CodingPathNode, _ key: CodingKey?) throws -> I {
-        switch value {
-        case let .int(i): if let v = I(exactly: i) { return v }
-        case let .bigInt(b): if let v = I(b.description) { return v }
-        case let .double(d): if let v = I(exactly: d) { return v }
-        default: throw mismatch(I.self, value, path, key)
-        }
-        throw DecodingError.dataCorrupted(.init(codingPath: path.appending(key).path,
-                                                debugDescription: "\(value) does not fit in \(I.self)"))
-    }
-
-    @inline(__always)
-    func double(_ value: TransitValue, _ path: CodingPathNode, _ key: CodingKey?) throws -> Double {
-        switch value {
-        case let .double(d): return d
-        case let .int(i): return Double(i)
-        case let .bigDecimal(b): if let d = b.doubleValue { return d }
-        case let .bigInt(b): if let d = Double(b.description) { return d }
-        default: break
-        }
-        throw mismatch(Double.self, value, path, key)
-    }
-
-    /// `T` is known to be `U`: a reinterpretation, unlike `as!`, which costs a
-    /// runtime cast when this code is not specialized.
-    @inline(__always)
-    private func same<U, T>(_ v: U, as _: T.Type) -> T { unsafeBitCast(v, to: T.self) }
-
-    private func nativeValue<T>(_ type: T.Type, _ value: TransitValue, _ path: CodingPathNode, _ key: CodingKey?) throws -> T? {
-        let t = T.self
-        func mismatch() -> DecodingError { self.mismatch(T.self, value, path, key) }
-
-        if t == String.self { return same(try string(value, path, key), as: T.self) }
-        if t == Int.self { return same(try integer(Int.self, value, path, key), as: T.self) }
-        if t == Double.self { return same(try double(value, path, key), as: T.self) }
-        if t == Bool.self { return same(try bool(value, path, key), as: T.self) }
-        if t == Date.self {
-            guard case let .date(d) = value else { throw mismatch() }
-            return same(d, as: T.self)
-        }
-        if t == UUID.self {
-            switch value {
-            case let .uuid(u): return same(u, as: T.self)
-            case let .string(s): if let u = parseUUID(s) { return same(u, as: T.self) }
-            default: break
-            }
-            throw mismatch()
-        }
-        if t == Int64.self { return same(try integer(Int64.self, value, path, key), as: T.self) }
-        if t == Int32.self { return same(try integer(Int32.self, value, path, key), as: T.self) }
-        if t == Int16.self { return same(try integer(Int16.self, value, path, key), as: T.self) }
-        if t == Int8.self { return same(try integer(Int8.self, value, path, key), as: T.self) }
-        if t == UInt.self { return same(try integer(UInt.self, value, path, key), as: T.self) }
-        if t == UInt64.self { return same(try integer(UInt64.self, value, path, key), as: T.self) }
-        if t == UInt32.self { return same(try integer(UInt32.self, value, path, key), as: T.self) }
-        if t == UInt16.self { return same(try integer(UInt16.self, value, path, key), as: T.self) }
-        if t == UInt8.self { return same(try integer(UInt8.self, value, path, key), as: T.self) }
-        if t == Float.self { return same(Float(try double(value, path, key)), as: T.self) }
-        if t == Data.self {
-            guard case let .bytes(d) = value else { throw mismatch() }
-            return same(d, as: T.self)
-        }
-        if t == URL.self {
-            switch value {
-            case let .uri(u): if let url = u.url { return same(url, as: T.self) }
-            case let .string(s): if let url = URL(string: s) { return same(url, as: T.self) }
-            default: break
-            }
-            throw mismatch()
-        }
-        if t == Decimal.self {
-            let text: String
-            switch value {
-            case let .bigDecimal(b): text = b.description
-            case let .int(i): text = String(i)
-            case let .bigInt(b): text = b.description
-            case let .double(d): return same(Decimal(d), as: T.self)
-            default: throw mismatch()
-            }
-            guard let d = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")) else { throw mismatch() }
-            return same(d, as: T.self)
-        }
-        if t == Keyword.self {
-            switch value {
-            case let .keyword(k): return same(k, as: T.self)
-            case let .string(s): return same(Keyword(s), as: T.self)
-            default: throw mismatch()
-            }
-        }
-        if t == Symbol.self {
-            switch value {
-            case let .symbol(s): return same(s, as: T.self)
-            case let .string(s): return same(Symbol(s), as: T.self)
-            default: throw mismatch()
-            }
-        }
-        if t == BigInt.self {
-            switch value {
-            case let .bigInt(b): return same(b, as: T.self)
-            case let .int(i): return same(BigInt(i), as: T.self)
-            default: throw mismatch()
-            }
-        }
-        if t == BigDecimal.self {
-            switch value {
-            case let .bigDecimal(b): return same(b, as: T.self)
-            case let .int(i): return same(BigDecimal(String(i))!, as: T.self)
-            default: throw mismatch()
-            }
-        }
-        if t == TransitURI.self {
-            switch value {
-            case let .uri(u): return same(u, as: T.self)
-            case let .string(s): return same(TransitURI(s), as: T.self)
-            default: throw mismatch()
-            }
-        }
-        if t == Ratio.self {
-            guard case let .ratio(r) = value else { throw mismatch() }
-            return same(r, as: T.self)
-        }
-        if t == TransitValue.self { return same(value, as: T.self) }
-        if t == Link.self {
-            guard case let .link(l) = value else { throw mismatch() }
-            return same(l, as: T.self)
-        }
-        if t == TaggedValue.self {
-            guard case let .tagged(tv) = value else { throw mismatch() }
-            return same(tv, as: T.self)
-        }
-        return nil
-    }
-}
-
-extension TransitDecoder.KeyDecodingStrategy {
-    var isKebabCase: Bool {
-        if case .kebabCase = self { return true }
-        return false
-    }
-}
-
-/// Maps with keys of any type, which `Dictionary`'s own `Decodable` cannot read.
-protocol TransitCollectionDecodable {
-    static func decodeTransit(from value: TransitValue, _ context: DecodingContext, _ path: CodingPathNode) throws -> Any
-}
-
-extension Dictionary: TransitCollectionDecodable where Key: Decodable, Value: Decodable {
-    static func decodeTransit(from value: TransitValue, _ context: DecodingContext, _ path: CodingPathNode) throws -> Any {
-        guard case let .map(m) = value else {
-            throw DecodingError.typeMismatch(Self.self, .init(codingPath: path.path, debugDescription: "Expected a map but found \(value.kindName)"))
-        }
-        var out = [Key: Value](minimumCapacity: m.count)
-        for (k, v) in m {
-            let key = TransitCodingKey(mapKey: k)
-            out[try context.decode(Key.self, from: k, at: path, key: key)] = try context.decode(Value.self, from: v, at: path, key: key)
-        }
-        return out
-    }
-}
-
-struct _TransitDecoder: Decoder {
-    let context: DecodingContext
-    let path: CodingPathNode
-    let value: TransitValue
-
-    var codingPath: [CodingKey] { path.path }
-    var userInfo: [CodingUserInfoKey: Any] { context.userInfo }
-
-    private func mismatch(_ type: Any.Type, _ expected: String) -> DecodingError {
-        if value.isNull {
-            return .valueNotFound(type, .init(codingPath: codingPath, debugDescription: "Expected \(expected) but found null"))
-        }
-        return .typeMismatch(type, .init(codingPath: codingPath, debugDescription: "Expected \(expected) but found \(value.kindName)"))
-    }
-
-    func container<Key: CodingKey>(keyedBy type: Key.Type) throws -> KeyedDecodingContainer<Key> {
-        guard case let .map(m) = value else { throw mismatch([String: Any].self, "a map") }
-        return KeyedDecodingContainer(TransitKeyedDecodingContainer(context: context, path: path, map: m))
-    }
-
-    func unkeyedContainer() throws -> UnkeyedDecodingContainer {
-        switch value {
-        case let .array(a), let .list(a):
-            return TransitUnkeyedDecodingContainer(context: context, path: path, elements: a)
-        case let .set(s):
-            return TransitUnkeyedDecodingContainer(context: context, path: path, elements: Array(s))
-        default:
-            throw mismatch([Any].self, "an array, list or set")
-        }
-    }
-
-    func singleValueContainer() throws -> SingleValueDecodingContainer {
-        TransitSingleValueDecodingContainer(context: context, path: path, value: value)
-    }
-}
-
-struct TransitKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContainerProtocol {
-    let context: DecodingContext
-    let path: CodingPathNode
-    let map: [TransitValue: TransitValue]
-
-    var codingPath: [CodingKey] { path.path }
-
-    var allKeys: [Key] {
-        map.keys.compactMap { context.name(of: $0).flatMap(Key.init(stringValue:)) }
-    }
-
-    func contains(_ key: Key) -> Bool { context.lookup(key, in: map) != nil }
-
-    private func value(_ key: Key) throws -> TransitValue {
-        guard let v = context.lookup(key, in: map) else {
-            throw DecodingError.keyNotFound(key, .init(codingPath: codingPath, debugDescription: "No value for key \(key.stringValue)"))
-        }
-        return v
-    }
-
-    func decodeNil(forKey key: Key) throws -> Bool { try value(key).isNull }
-
-    func decode<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T { try decodeGeneric(type, key) }
-    func decode(_ type: Bool.Type, forKey key: Key) throws -> Bool { try context.bool(value(key), path, key) }
-    func decode(_ type: String.Type, forKey key: Key) throws -> String { try context.string(value(key), path, key) }
-    func decode(_ type: Double.Type, forKey key: Key) throws -> Double { try context.double(value(key), path, key) }
-    func decode(_ type: Float.Type, forKey key: Key) throws -> Float { Float(try context.double(value(key), path, key)) }
-    func decode(_ type: Int.Type, forKey key: Key) throws -> Int { try context.integer(Int.self, value(key), path, key) }
-    func decode(_ type: Int8.Type, forKey key: Key) throws -> Int8 { try context.integer(Int8.self, value(key), path, key) }
-    func decode(_ type: Int16.Type, forKey key: Key) throws -> Int16 { try context.integer(Int16.self, value(key), path, key) }
-    func decode(_ type: Int32.Type, forKey key: Key) throws -> Int32 { try context.integer(Int32.self, value(key), path, key) }
-    func decode(_ type: Int64.Type, forKey key: Key) throws -> Int64 { try context.integer(Int64.self, value(key), path, key) }
-    func decode(_ type: UInt.Type, forKey key: Key) throws -> UInt { try context.integer(UInt.self, value(key), path, key) }
-    func decode(_ type: UInt8.Type, forKey key: Key) throws -> UInt8 { try context.integer(UInt8.self, value(key), path, key) }
-    func decode(_ type: UInt16.Type, forKey key: Key) throws -> UInt16 { try context.integer(UInt16.self, value(key), path, key) }
-    func decode(_ type: UInt32.Type, forKey key: Key) throws -> UInt32 { try context.integer(UInt32.self, value(key), path, key) }
-    func decode(_ type: UInt64.Type, forKey key: Key) throws -> UInt64 { try context.integer(UInt64.self, value(key), path, key) }
-
-    // One lookup instead of the three of the default implementations.
-    @inline(__always)
-    private func present(_ key: Key) -> TransitValue? {
-        guard let v = context.lookup(key, in: map), !v.isNull else { return nil }
-        return v
-    }
-
-    func decodeIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
-        guard let v = present(key) else { return nil }
-        return try context.decode(type, from: v, at: path, key: key)
-    }
-    func decodeIfPresent(_ type: Bool.Type, forKey key: Key) throws -> Bool? {
-        guard let v = present(key) else { return nil }
-        return try context.bool(v, path, key)
-    }
-    func decodeIfPresent(_ type: String.Type, forKey key: Key) throws -> String? {
-        guard let v = present(key) else { return nil }
-        return try context.string(v, path, key)
-    }
-    func decodeIfPresent(_ type: Double.Type, forKey key: Key) throws -> Double? {
-        guard let v = present(key) else { return nil }
-        return try context.double(v, path, key)
-    }
-    func decodeIfPresent(_ type: Float.Type, forKey key: Key) throws -> Float? {
-        guard let v = present(key) else { return nil }
-        return Float(try context.double(v, path, key))
-    }
-    func decodeIfPresent(_ type: Int.Type, forKey key: Key) throws -> Int? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(Int.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: Int8.Type, forKey key: Key) throws -> Int8? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(Int8.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: Int16.Type, forKey key: Key) throws -> Int16? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(Int16.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: Int32.Type, forKey key: Key) throws -> Int32? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(Int32.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: Int64.Type, forKey key: Key) throws -> Int64? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(Int64.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: UInt.Type, forKey key: Key) throws -> UInt? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(UInt.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: UInt8.Type, forKey key: Key) throws -> UInt8? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(UInt8.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: UInt16.Type, forKey key: Key) throws -> UInt16? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(UInt16.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: UInt32.Type, forKey key: Key) throws -> UInt32? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(UInt32.self, v, path, key)
-    }
-    func decodeIfPresent(_ type: UInt64.Type, forKey key: Key) throws -> UInt64? {
-        guard let v = present(key) else { return nil }
-        return try context.integer(UInt64.self, v, path, key)
-    }
-
-    private func decodeGeneric<T: Decodable>(_ type: T.Type, _ key: Key) throws -> T {
-        try context.decode(type, from: value(key), at: path, key: key)
-    }
-
-    func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type, forKey key: Key) throws -> KeyedDecodingContainer<NestedKey> {
-        try _TransitDecoder(context: context, path: path.appending(key), value: value(key)).container(keyedBy: type)
-    }
-
-    func nestedUnkeyedContainer(forKey key: Key) throws -> UnkeyedDecodingContainer {
-        try _TransitDecoder(context: context, path: path.appending(key), value: value(key)).unkeyedContainer()
-    }
-
-    func superDecoder() throws -> Decoder {
-        let v = context.lookup(TransitCodingKey.super, in: map) ?? .null
-        return _TransitDecoder(context: context, path: path.appending(TransitCodingKey.super), value: v)
-    }
-
-    func superDecoder(forKey key: Key) throws -> Decoder {
-        _TransitDecoder(context: context, path: path.appending(key), value: context.lookup(key, in: map) ?? .null)
-    }
-}
-
-struct TransitUnkeyedDecodingContainer: UnkeyedDecodingContainer {
-    let context: DecodingContext
-    let path: CodingPathNode
-    let elements: [TransitValue]
-    private(set) var currentIndex = 0
-
-    init(context: DecodingContext, path: CodingPathNode, elements: [TransitValue]) {
-        self.context = context
-        self.path = path
-        self.elements = elements
-    }
-
-    var codingPath: [CodingKey] { path.path }
-    var count: Int? { elements.count }
-    var isAtEnd: Bool { currentIndex >= elements.count }
-
-    private var currentKey: TransitCodingKey { TransitCodingKey(index: currentIndex) }
-
-    private func current(_ type: Any.Type) throws -> TransitValue {
-        guard !isAtEnd else {
-            throw DecodingError.valueNotFound(type, .init(codingPath: path.appending(currentKey).path,
-                                                          debugDescription: "Unkeyed container is at end"))
-        }
-        return elements[currentIndex]
-    }
-
-    mutating func decodeNil() throws -> Bool {
-        guard try current(Any?.self).isNull else { return false }
-        currentIndex += 1
-        return true
-    }
-
-    mutating func decode<T: Decodable>(_ type: T.Type) throws -> T {
-        let v = try context.decode(type, from: current(type), at: path, key: currentKey)
-        currentIndex += 1
-        return v
-    }
-
-    mutating func decode(_ type: Bool.Type) throws -> Bool {
-        let v = try context.bool(current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: String.Type) throws -> String {
-        let v = try context.string(current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: Double.Type) throws -> Double {
-        let v = try context.double(current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: Float.Type) throws -> Float {
-        let v = Float(try context.double(current(type), path, currentKey))
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: Int.Type) throws -> Int {
-        let v = try context.integer(Int.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: Int8.Type) throws -> Int8 {
-        let v = try context.integer(Int8.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: Int16.Type) throws -> Int16 {
-        let v = try context.integer(Int16.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: Int32.Type) throws -> Int32 {
-        let v = try context.integer(Int32.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: Int64.Type) throws -> Int64 {
-        let v = try context.integer(Int64.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: UInt.Type) throws -> UInt {
-        let v = try context.integer(UInt.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: UInt8.Type) throws -> UInt8 {
-        let v = try context.integer(UInt8.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: UInt16.Type) throws -> UInt16 {
-        let v = try context.integer(UInt16.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: UInt32.Type) throws -> UInt32 {
-        let v = try context.integer(UInt32.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-    mutating func decode(_ type: UInt64.Type) throws -> UInt64 {
-        let v = try context.integer(UInt64.self, current(type), path, currentKey)
-        currentIndex += 1
-        return v
-    }
-
-    mutating func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type) throws -> KeyedDecodingContainer<NestedKey> {
-        let c = try _TransitDecoder(context: context, path: path.appending(currentKey), value: current(type)).container(keyedBy: type)
-        currentIndex += 1
-        return c
-    }
-
-    mutating func nestedUnkeyedContainer() throws -> UnkeyedDecodingContainer {
-        let c = try _TransitDecoder(context: context, path: path.appending(currentKey), value: current([Any].self)).unkeyedContainer()
-        currentIndex += 1
-        return c
-    }
-
-    mutating func superDecoder() throws -> Decoder {
-        let d = _TransitDecoder(context: context, path: path.appending(currentKey), value: try current(Any.self))
-        currentIndex += 1
-        return d
-    }
-}
-
-struct TransitSingleValueDecodingContainer: SingleValueDecodingContainer {
-    let context: DecodingContext
-    let path: CodingPathNode
-    let value: TransitValue
-
-    var codingPath: [CodingKey] { path.path }
-
-    func decodeNil() -> Bool { value.isNull }
-
-    func decode<T: Decodable>(_ type: T.Type) throws -> T { try decodeGeneric(type) }
-    func decode(_ type: Bool.Type) throws -> Bool { try context.bool(value, path, nil) }
-    func decode(_ type: String.Type) throws -> String { try context.string(value, path, nil) }
-    func decode(_ type: Double.Type) throws -> Double { try context.double(value, path, nil) }
-    func decode(_ type: Float.Type) throws -> Float { Float(try context.double(value, path, nil)) }
-    func decode(_ type: Int.Type) throws -> Int { try context.integer(Int.self, value, path, nil) }
-    func decode(_ type: Int8.Type) throws -> Int8 { try context.integer(Int8.self, value, path, nil) }
-    func decode(_ type: Int16.Type) throws -> Int16 { try context.integer(Int16.self, value, path, nil) }
-    func decode(_ type: Int32.Type) throws -> Int32 { try context.integer(Int32.self, value, path, nil) }
-    func decode(_ type: Int64.Type) throws -> Int64 { try context.integer(Int64.self, value, path, nil) }
-    func decode(_ type: UInt.Type) throws -> UInt { try context.integer(UInt.self, value, path, nil) }
-    func decode(_ type: UInt8.Type) throws -> UInt8 { try context.integer(UInt8.self, value, path, nil) }
-    func decode(_ type: UInt16.Type) throws -> UInt16 { try context.integer(UInt16.self, value, path, nil) }
-    func decode(_ type: UInt32.Type) throws -> UInt32 { try context.integer(UInt32.self, value, path, nil) }
-    func decode(_ type: UInt64.Type) throws -> UInt64 { try context.integer(UInt64.self, value, path, nil) }
-
-    private func decodeGeneric<T: Decodable>(_ type: T.Type) throws -> T {
-        try context.decode(type, from: value, at: path, key: nil)
     }
 }
 

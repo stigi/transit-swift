@@ -93,22 +93,19 @@ final class CodablePerformanceTests: XCTestCase {
                 encode: { _ = try jsonEncoder.encode(Self.todos) },
                 decode: { _ = try jsonDecoder.decode([Todo].self, from: json) })
 
-        // Where the time goes in the Transit coders: values <-> TransitValue tree, tree <-> bytes.
-        lines += ["", "Phases, JSON (thousand records/s)", String(repeating: "-", count: 56)]
+        // Where the encoder's time would go without streaming: values ->
+        // TransitValue tree -> bytes. The decoder has no such phases: it
+        // decodes from a tape of tokens, without a tree.
+        lines += ["", "Encoding through a tree, JSON (thousand records/s)", String(repeating: "-", count: 56)]
         let encoder = TransitEncoder(keyEncodingStrategy: .kebabCaseKeyword)
-        let decoder = TransitDecoder(keyDecodingStrategy: .kebabCase)
         let tree = try encoder.encodeToTransitValue(Self.todos)
-        let bytes = try encoder.encode(Self.todos)
         let writer = TransitWriter(format: .json)
-        let reader = TransitReader(format: .json)
         func phase(_ name: String, _ block: () throws -> Void) rethrows {
             let t = Self.best { try! block() }
             lines.append(name.padding(toLength: 40, withPad: " ", startingAt: 0) + String(format: "%9.0f", n / t / 1000))
         }
-        try phase("encode: records -> TransitValue") { _ = try encoder.encodeToTransitValue(Self.todos) }
-        try phase("encode: TransitValue -> bytes") { _ = try writer.write(tree) }
-        try phase("decode: bytes -> TransitValue") { _ = try reader.read(bytes) }
-        try phase("decode: TransitValue -> records") { _ = try decoder.decode([Todo].self, from: tree) }
+        try phase("records -> TransitValue") { _ = try encoder.encodeToTransitValue(Self.todos) }
+        try phase("TransitValue -> bytes") { _ = try writer.write(tree) }
         print(lines.joined(separator: "\n") + "\n")
     }
 

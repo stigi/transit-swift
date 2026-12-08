@@ -75,8 +75,8 @@ it can be compared and used as dictionary keys.
 
 Keywords are interned: equal keywords share one storage object, so comparing
 and hashing them is a pointer comparison, and `namespace` and `name` are split
-once. The intern table holds its entries weakly, so keywords read from
-untrusted input are freed when no longer used.
+once. As the intern table grows, it drops the keywords nothing else refers
+to, so keywords read from untrusted input don't accumulate.
 
 Any text is accepted by default, as in Clojure. `Keyword.isValid(_:)`,
 `Symbol.isValid(_:)` and `init(validating:)` check names against the EDN
@@ -120,6 +120,9 @@ let todo = try TransitDecoder(keyDecodingStrategy: .kebabCase).decode(Todo.self,
 - `encode(_:)` writes straight to bytes, in the order `encode(to:)` encodes
   properties, so a struct always produces the same output.
   `encodeToTransitValue(_:)` returns a `TransitValue` instead.
+- `decode(_:from:)` decodes straight from the bytes, without building a
+  `TransitValue` tree. To use custom read handlers, read with a
+  `TransitReader` and call `decode(_:from:)` with the value.
 - `userInfo` values must be `Sendable`, as in Foundation's recent coders.
 
 ### Extension types
@@ -158,7 +161,11 @@ so you can read values from a socket as they arrive.
 
 - **No intermediate tree.** Each reader is a byte-level parser that decodes
   Transit as it goes: cache codes, tags and escapes are resolved directly on
-  UTF-8 bytes, and Swift `String`s are only created for actual values.
+  UTF-8 bytes, and Swift `String`s are only created for actual values. The
+  parsers are generic over what they build: `TransitReader` gets
+  `TransitValue`s, while `TransitDecoder` gets a flat tape of tokens and
+  decodes from it in place, searching each map from where the last key was
+  found. `TransitEncoder` writes bytes as `encode(to:)` runs.
 - **Matches the reference output.** Caching follows the specification,
   doubles are formatted like Java's `Double.toString`, and MessagePack integer
   map keys are written natively. For every exemplar without unordered
@@ -180,7 +187,7 @@ swift test -c release --filter TransitPerformanceTests          # performance, o
 bin/verify                                                      # transit-format's verifier
 ```
 
-`Tests/TransitTests` contains 161 tests:
+`Tests/TransitTests` contains 170 tests:
 
 - **Exemplars** (`ExemplarTests`): all 67 files from `transit-format/examples/0.8/simple` in all three encodings,
   checked against values rebuilt independently from `exemplar.clj`. Also roundtrip,
@@ -191,7 +198,7 @@ bin/verify                                                      # transit-format
 - **Support** (`SupportTests`): cache codes, RFC 3339 dates (checked against `ISO8601DateFormatter`),
   big numbers, keywords, and the convertible protocols.
 - **Names** (`NameTests`): keyword and symbol validation in the reader and writer, decoding, and
-  interning, including concurrent interning and release.
+  interning, including concurrent interning and purging and a bounded table on untrusted input.
 - **Double formatting** (`DoubleFormattingTests`): the allocation-free formatter against a
   reference built on `description`, on 350,000 doubles of every magnitude.
 - **Ratios** (`RatioTests`): reduction and signs, the form transit-clj writes, every encoding,
@@ -200,8 +207,12 @@ bin/verify                                                      # transit-format
   each Swift type becomes, Clojure-shaped input, coding paths in errors, inheritance, and `userInfo`.
   `StreamingEncoderTests` checks that writing straight to bytes gives the same values as building
   a tree, including nested containers filled out of order and exact MessagePack headers.
+  `TapeDecoderTests` covers decoding from the tape: keys in any order, keyword and string keys,
+  large maps, and sets, lists, cmaps and quotes.
 - **Generative** (`GenerativeTests`): thousands of random values covering every case, roundtripped through
-  every format and converted between them, plus a fuzz test that corrupts valid encodings.
+  every format and converted between them, and decoded with `TransitDecoder` to the same values
+  `TransitReader` reads. A fuzz test corrupts valid encodings and checks that both reject or accept
+  each one alike.
 
 `bin/verify` runs transit-format's `transit.verify` through `bin/roundtrip`,
 the same way the official libraries are tested. It needs `../transit-format`
@@ -221,14 +232,14 @@ without any Transit decoding, for reference.
 
 ```
 data set   format        size      read     write   JSONSerialization
-example    json            53K       194       152                 203
-example    msgpack         34K       138       114
-records    json           1.0M       179       177                 175
-records    msgpack        695K       135       165
-numbers    json           3.3M       321       330                 249
-numbers    msgpack        1.6M       405       720
-strings    json           1.5M       450       626                 237
-strings    msgpack        1.3M       617       834
+example    json            53K       197       173                 202
+example    msgpack         34K       141       131
+records    json           1.0M       187       191                 182
+records    msgpack        695K       133       177
+numbers    json           3.3M       331       331                 246
+numbers    msgpack        1.6M       398       683
+strings    json           1.5M       442       610                 233
+strings    msgpack        1.3M       601       827
 ```
 
 (MB/s. `records` holds 5,000 typical API records with keyword keys, UUIDs,
@@ -240,15 +251,13 @@ dates and sets.)
 
 ```
 coder                          size    encode    decode
-TransitEncoder json           1028K       407       391
-TransitEncoder jsonVerbose    1366K       379       268
-TransitEncoder msgpack         695K       478       411
-JSONEncoder (Foundation)      1099K       363       387
+TransitEncoder json           1028K       418       665
+TransitEncoder json-verbose   1366K       395       469
+TransitEncoder msgpack         695K       494       654
+JSONEncoder (Foundation)      1099K       374       403
 ```
 
-The encoder writes bytes directly. The decoder reads a `TransitValue` tree
-first, which the report times separately: parsing runs at about 980K
-records/s and decoding the structs from the tree at about 680K.
+Both coders work on bytes directly: neither builds a `TransitValue` tree.
 
 ## Layout
 
@@ -262,11 +271,13 @@ Sources/Transit/
   Reader.swift             TransitReader and the read flow (tags, handlers)
   JSONParser.swift         streaming JSON parser
   MessagePackParser.swift  streaming MessagePack parser
+  Builders.swift           what the parsers build: TransitValue trees or token tapes
   Cache.swift              cache codes, read and write caches
   TransitDate.swift        millisecond and RFC 3339 date conversion
   Convertible.swift        TransitValueConvertible / TransitValueDecodable
   Codable.swift            TransitEncoder / TransitDecoder, tree encoder
   StreamingEncoder.swift   TransitEncoder.encode writing straight to bytes
+  Decoding.swift           TransitDecoder.decode reading from a token tape
 Sources/transit-roundtrip  stdin→stdout roundtrip tool for bin/verify
 Tests/Exemplars            copy of transit-format's examples/0.8
 ```

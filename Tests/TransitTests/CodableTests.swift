@@ -569,3 +569,142 @@ final class StreamingEncoderTests: XCTestCase {
         }
     }
 }
+
+/// The decoder reads from a flat tape of tokens and searches maps in place,
+/// starting each search where the last one ended.
+final class TapeDecoderTests: XCTestCase {
+    private func kw(_ s: String) -> TransitValue { .keyword(Keyword(s)) }
+
+    private struct Record: Codable, Equatable {
+        var recordID: Int
+        var displayName: String
+        var isActive: Bool
+        var score: Double
+        var note: String?
+        var owner: Owner
+    }
+
+    private func decodeEverywhere<T: Decodable & Equatable>(_ type: T.Type, _ value: TransitValue, kebab: Bool = false,
+                                                           file: StaticString = #filePath, line: UInt = #line) throws -> T {
+        let decoder = { (format: TransitFormat) in
+            TransitDecoder(format: format, keyDecodingStrategy: kebab ? .kebabCase : .automatic)
+        }
+        let fromValue = try decoder(.json).decode(type, from: value)
+        for format in TransitFormat.allCases {
+            let data = try TransitWriter(format: format).write(value)
+            XCTAssertEqual(try decoder(format).decode(type, from: data), fromValue, "\(format)", file: file, line: line)
+        }
+        return fromValue
+    }
+
+    func testIsKebabCaseAgreesWithKebabCase() {
+        let names = ["", "a", "A", "id", "ID", "dueDate", "userID", "URLValue", "url", "a1B", "a1b2C3", "already-kebab",
+                     "X", "XY", "xY", "createdAtUTC", "snake_case", "isHTTPSOnly", "näïveName", "ÄBC", "aÄb", "_privateThing",
+                     "ABCdef", "abcDEF", "a-B", "version2Beta", "HTML5Parser"]
+        for name in names {
+            let wire = kebabCase(name)
+            XCTAssertTrue(isKebabCase(wire, of: name), "\(name) -> \(wire)")
+            XCTAssertFalse(isKebabCase(wire + "x", of: name), name)
+            XCTAssertFalse(isKebabCase("x" + wire, of: name), name)
+            if !wire.isEmpty {
+                XCTAssertFalse(isKebabCase(String(wire.dropLast()), of: name), name)
+            }
+            if wire != name {
+                XCTAssertFalse(isKebabCase(name, of: name + "Q"), name)
+            }
+        }
+        XCTAssertFalse(isKebabCase("due-date", of: "dueDates"))
+        XCTAssertFalse(isKebabCase("duedate", of: "dueDate"))
+        XCTAssertFalse(isKebabCase("due-Date", of: "dueDate"))
+    }
+
+    func testKeysInAnyOrder() throws {
+        let entries: [(TransitValue, TransitValue)] = [
+            (kw("record-id"), 7), (kw("display-name"), "Ada"), (kw("is-active"), true), (kw("score"), 1.5),
+            (kw("owner"), [kw("id"): 1, kw("name"): "o"]), (kw("unused"), [1, 2, 3]),
+        ]
+        let expected = Record(recordID: 7, displayName: "Ada", isActive: true, score: 1.5, note: nil, owner: Owner(id: 1, name: "o"))
+        // Every rotation, forwards and backwards; maps written by the writer
+        // keep their insertion order only by chance, so build arrays of
+        // records to have different orders side by side.
+        var records: [TransitValue] = []
+        for shift in 0..<entries.count {
+            let rotated = Array(entries[shift...] + entries[..<shift])
+            for order in [rotated, rotated.reversed()] {
+                var m: [TransitValue: TransitValue] = [:]
+                for (k, v) in order { m[k] = v }
+                records.append(.map(m))
+                XCTAssertEqual(try decodeEverywhere(Record.self, .map(m), kebab: true), expected)
+            }
+        }
+        XCTAssertEqual(try decodeEverywhere([Record].self, .array(records), kebab: true),
+                       Array(repeating: expected, count: records.count))
+
+        // Bytes in a known order: properties in reverse.
+        let json = #"[["^ ","~:owner",["^ ","~:name","o","~:id",1],"~:score",1.5,"~:is-active",true,"~:display-name","Ada","~:record-id",7],"#
+            + #"["^ ","^0",["^ ","^1","p","^2",2],"^6",8,"^4",false,"^3",2.5,"^5","Bo"]]"#
+        let decoded = try TransitDecoder(keyDecodingStrategy: .kebabCase).decode([Record].self, from: Data(json.utf8))
+        XCTAssertEqual(decoded, [expected, Record(recordID: 8, displayName: "Bo", isActive: false, score: 2.5, note: nil,
+                                                  owner: Owner(id: 2, name: "p"))])
+    }
+
+    func testReadingAKeyTwice() throws {
+        struct Twice: Decodable, Equatable {
+            var a: Int, b: Int, a2: Int
+            enum CodingKeys: CodingKey { case a, b }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                b = try c.decode(Int.self, forKey: .b)
+                a = try c.decode(Int.self, forKey: .a)
+                a2 = try c.decode(Int.self, forKey: .a)
+                XCTAssertTrue(c.contains(.b))
+            }
+        }
+        let t = try TransitDecoder().decode(Twice.self, from: Data(#"["^ ","~:a",1,"~:b",2]"#.utf8))
+        XCTAssertEqual([t.a, t.b, t.a2], [1, 2, 1])
+    }
+
+    func testKeywordKeyWinsOverStringKey() throws {
+        for json in [#"["^ ","name","string","~:name","keyword","~:id",1]"#, #"["^ ","~:name","keyword","name","string","~:id",1]"#] {
+            XCTAssertEqual(try TransitDecoder().decode(Owner.self, from: Data(json.utf8)), Owner(id: 1, name: "keyword"), json)
+        }
+        XCTAssertEqual(try TransitDecoder().decode(Owner.self, from: Data(#"{"id":1,"name":"string"}"#.utf8)),
+                       Owner(id: 1, name: "string"))
+    }
+
+    func testLargeMapsAreIndexed() throws {
+        var m: [TransitValue: TransitValue] = [kw("record-id"): 1, "display-name": "x", kw("is-active"): false, kw("score"): 2,
+                                                kw("note"): "n", kw("owner"): [kw("id"): 3, kw("name"): "y"]]
+        for i in 0..<100 { m[kw("filler-\(i)")] = .int(Int64(i)) }
+        XCTAssertGreaterThan(m.count, DecodingContext.indexThreshold)
+        XCTAssertEqual(try decodeEverywhere(Record.self, .map(m), kebab: true),
+                       Record(recordID: 1, displayName: "x", isActive: false, score: 2, note: "n", owner: Owner(id: 3, name: "y")))
+        XCTAssertThrowsError(try decodeEverywhere(Record.self, .map(m)), "plain names don't match kebab-case keys")
+    }
+
+    func testCollectionsOnTheTape() throws {
+        struct Bag: Codable, Equatable {
+            var list: [Int]
+            var set: Set<String>
+            var cmap: [[Int]: String]
+            var quoted: Int
+            var nestedSets: [Set<Int>]
+        }
+        let json = #"["^ ","~:list",["~#list",[1,2]],"~:set",["~#set",["a","b"]],"~:cmap",["~#cmap",[[1,2],"x",[],"y"]],"#
+            + #""~:quoted",["~#'",5],"~:nested-sets",[["^1",[1]],["^1",[]]]]"#
+        let bag = try TransitDecoder(keyDecodingStrategy: .kebabCase).decode(Bag.self, from: Data(json.utf8))
+        XCTAssertEqual(bag, Bag(list: [1, 2], set: ["a", "b"], cmap: [[1, 2]: "x", []: "y"], quoted: 5, nestedSets: [[1], []]))
+    }
+
+    func testSuperDecoderForMissingKeyIsNull() throws {
+        struct S: Decodable {
+            var isNull: Bool
+            enum CodingKeys: CodingKey { case missing }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                isNull = try c.superDecoder(forKey: .missing).singleValueContainer().decodeNil()
+            }
+        }
+        XCTAssertTrue(try TransitDecoder().decode(S.self, from: Data(#"["^ ","~:other",1]"#.utf8)).isNull)
+    }
+}

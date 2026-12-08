@@ -80,8 +80,31 @@ final class GenerativeTests: XCTestCase {
                     default: bytes.insert(UInt8(truncatingIfNeeded: gen.next()), at: i)
                     }
                 }
-                _ = try? TransitReader(format: format).read(Data(bytes))
+                // The Codable decoder parses into a tape instead of a tree:
+                // it must accept and reject exactly what the reader does.
+                let read = try? TransitReader(format: format).read(Data(bytes))
+                let decoded = try? TransitDecoder(format: format).decode(TransitValue.self, from: Data(bytes))
+                XCTAssertEqual(read, decoded, "\(format): \(bytes)")
             }
+        }
+    }
+
+    func testDecoderAgreesWithReader() throws {
+        // TransitDecoder reads onto a tape, with its own handling of sets,
+        // lists, composite keys and quotes; decoding a TransitValue from it
+        // must give what TransitReader gives.
+        var gen = ValueGenerator(seed: 7)
+        for iteration in 0..<1000 {
+            let value = gen.value(depth: 4)
+            for format in TransitFormat.allCases {
+                let data = try TransitWriter(format: format).write(value)
+                let decoded = try TransitDecoder(format: format).decode(TransitValue.self, from: data)
+                if decoded != value {
+                    XCTFail("iteration \(iteration), \(format): \(value)\n  decoded: \(decoded)")
+                    return
+                }
+            }
+            XCTAssertEqual(try TransitDecoder().decode(TransitValue.self, from: value), value)
         }
     }
 }

@@ -64,12 +64,12 @@ public struct TransitReader: Sendable {
             let decoder = ValueDecoder(reader: self)
             switch format {
             case .json, .jsonVerbose:
-                var p = JSONParser(raw, decoder: decoder)
+                var p = JSONParser(raw, decoder: decoder, builder: TreeBuilder())
                 let v = try p.readTopLevel()
                 guard p.atEnd() else { throw p.error("Unexpected data after top-level value") }
                 return v
             case .msgpack:
-                var p = MessagePackParser(raw, decoder: decoder)
+                var p = MessagePackParser(raw, decoder: decoder, builder: TreeBuilder())
                 let v = try p.readTopLevel()
                 guard p.atEnd else { throw p.error("Unexpected data after top-level value") }
                 return v
@@ -89,10 +89,10 @@ public struct TransitReader: Sendable {
             let decoder = ValueDecoder(reader: self)
             switch format {
             case .json, .jsonVerbose:
-                var p = JSONParser(raw, decoder: decoder)
+                var p = JSONParser(raw, decoder: decoder, builder: TreeBuilder())
                 while !p.atEnd() { values.append(try p.readTopLevel()) }
             case .msgpack:
-                var p = MessagePackParser(raw, decoder: decoder)
+                var p = MessagePackParser(raw, decoder: decoder, builder: TreeBuilder())
                 while !p.atEnd { values.append(try p.readTopLevel()) }
             }
             return values
@@ -108,15 +108,32 @@ public struct TransitReader: Sendable {
             let decoder = ValueDecoder(reader: self)
             switch format {
             case .json, .jsonVerbose:
-                var p = JSONParser(raw, decoder: decoder)
+                var p = JSONParser(raw, decoder: decoder, builder: TreeBuilder())
                 guard !p.atEnd() else { throw TransitError.unexpectedEndOfInput }
                 let v = try p.readTopLevel()
                 return (v, p.position)
             case .msgpack:
-                var p = MessagePackParser(raw, decoder: decoder)
+                var p = MessagePackParser(raw, decoder: decoder, builder: TreeBuilder())
                 guard !p.atEnd else { throw TransitError.unexpectedEndOfInput }
                 let v = try p.readTopLevel()
                 return (v, p.position)
+            }
+        }
+    }
+
+    /// Decodes exactly one top-level value onto `tape`, for ``TransitDecoder``.
+    func read(_ data: Data, into tape: Tape) throws {
+        try data.withUnsafeBytes { raw in
+            let decoder = ValueDecoder(reader: self)
+            switch format {
+            case .json, .jsonVerbose:
+                var p = JSONParser(raw, decoder: decoder, builder: TapeBuilder(tape: tape))
+                try p.readTopLevel()
+                guard p.atEnd() else { throw p.error("Unexpected data after top-level value") }
+            case .msgpack:
+                var p = MessagePackParser(raw, decoder: decoder, builder: TapeBuilder(tape: tape))
+                try p.readTopLevel()
+                guard p.atEnd else { throw p.error("Unexpected data after top-level value") }
             }
         }
     }
@@ -147,6 +164,12 @@ struct ValueDecoder {
 
     mutating func resetCache() {
         cache = ReadCache()
+    }
+
+    /// Whether a read handler replaces the built-in handling of `tag`.
+    @inline(__always)
+    func hasHandler(for tag: String) -> Bool {
+        hasHandlers && handlers[tag] != nil
     }
 
     /// Decodes a string read from the wire, consulting and updating the cache.
