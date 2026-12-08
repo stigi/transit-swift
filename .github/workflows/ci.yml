@@ -42,6 +42,9 @@ jobs:
             xcodebuild build -quiet -scheme Transit -destination "generic/platform=$platform"
             echo "::endgroup::"
           done
+      - name: Build the documentation
+        # Broken symbol links and undocumented parameters fail the build.
+        run: xcodebuild docbuild -quiet -scheme Transit -destination generic/platform=macOS OTHER_DOCC_FLAGS="--warnings-as-errors"
       - name: Test on the iOS simulator
         run: |
           udid=$(xcrun simctl list devices available --json \

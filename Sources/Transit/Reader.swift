@@ -37,11 +37,13 @@ public struct TransitReader: Sendable {
     public var validatesNames: Bool
 
     /// - Parameters:
+    ///   - format: The encoding to read. ``TransitFormat/json`` also reads JSON-Verbose.
     ///   - handlers: Read handlers by tag. They take precedence over the built-in
     ///     handlers for extension types (`set`, `u`, `m`, ...). Handlers for
     ///     ground tags (``groundTags``) are ignored.
     ///   - defaultHandler: Called for tags with no handler. When nil, such values
     ///     are returned as ``TransitValue/tagged(_:)``.
+    ///   - maxDepth: Deepest nesting of arrays and maps accepted.
     ///   - validatesNames: Throw ``TransitError/invalidKeyword(_:)`` or
     ///     ``TransitError/invalidSymbol(_:)`` for names that break the EDN rules.
     public init(

@@ -26,6 +26,11 @@ targets: [
 
 In Xcode, use File › Add Package Dependencies… with the same URL.
 
+## Documentation
+
+The package has a DocC catalog with articles on getting started, Codable
+and extension types. In Xcode, choose Product › Build Documentation.
+
 ## Usage
 
 ```swift
@@ -275,6 +280,7 @@ Sources/Transit/
   Cache.swift              cache codes, read and write caches
   TransitDate.swift        millisecond and RFC 3339 date conversion
   Convertible.swift        TransitValueConvertible / TransitValueDecodable
+  Transit.docc             documentation catalog and articles
   Codable.swift            TransitEncoder / TransitDecoder, tree encoder
   StreamingEncoder.swift   TransitEncoder.encode writing straight to bytes
   Decoding.swift           TransitDecoder.decode reading from a token tape
