@@ -97,6 +97,25 @@ final class TransitDateTests: XCTestCase {
             XCTAssertEqual(TransitDate.millis(date), ms)
         }
     }
+    func testDatesOutOfRangeDoNotCrash() throws {
+        // Found by fuzzing: a long year overflowed while parsing.
+        for text in ["177614974415984448765951-07-01", "9999999999-01-01T00:00:00Z", "-999999999999-01-01",
+                     "292278994-08-17T07:12:55.808Z"] {
+            XCTAssertNil(TransitDate.millis(rfc3339: text), text)
+            XCTAssertThrowsError(try TransitReader().read(#"["~t\#(text)"]"#), text)
+        }
+        XCTAssertEqual(TransitDate.millis(rfc3339: "292278994-08-17T07:12:55.807Z"), .max)
+        XCTAssertEqual(TransitDate.millis(rfc3339: "+275760-09-13T00:00:00Z"), 8_640_000_000_000_000)
+
+        // Dates beyond Int64 milliseconds are clamped when written.
+        XCTAssertEqual(TransitDate.millis(Date(timeIntervalSince1970: 1e300)), .max)
+        XCTAssertEqual(TransitDate.millis(Date(timeIntervalSince1970: -1e300)), .min)
+        XCTAssertEqual(TransitDate.millis(Date(timeIntervalSince1970: .nan)), 0)
+        for format in TransitFormat.allCases {
+            XCTAssertNoThrow(try TransitWriter(format: format).write(.date(Date(timeIntervalSince1970: 1e300))))
+        }
+        _ = TransitValue.date(Date(timeIntervalSince1970: -1e300)).description
+    }
 }
 
 final class TypeTests: XCTestCase {

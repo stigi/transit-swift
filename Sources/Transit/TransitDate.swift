@@ -5,9 +5,16 @@ import Foundation
 /// Dates are converted by hand rather than with `ISO8601DateFormatter`:
 /// it is faster, needs no locale or time zone, and works for any year.
 public enum TransitDate {
-    /// Milliseconds since 1970-01-01T00:00:00Z, rounded to the nearest millisecond.
+    /// Milliseconds since 1970-01-01T00:00:00Z, rounded to the nearest
+    /// millisecond. Dates beyond what `Int64` milliseconds can hold, about
+    /// 292 million years either way, are clamped to its range.
     public static func millis(_ date: Date) -> Int64 {
-        Int64((date.timeIntervalSince1970 * 1000).rounded())
+        let ms = (date.timeIntervalSince1970 * 1000).rounded()
+        // 2^63, the first double above Int64.max.
+        if ms >= 9_223_372_036_854_775_808.0 { return .max }
+        if ms < -9_223_372_036_854_775_808.0 { return .min }
+        if ms.isNaN { return 0 }
+        return Int64(ms)
     }
 
     public static func date(millis: Int64) -> Date {
@@ -18,7 +25,8 @@ public enum TransitDate {
     public static func rfc3339(millis: Int64) -> String {
         let msPerDay: Int64 = 86_400_000
         let days = floorDiv(millis, msPerDay)
-        var msOfDay = millis - days * msPerDay
+        // Not millis - days * msPerDay, which overflows near Int64.min.
+        var msOfDay = (millis % msPerDay + msPerDay) % msPerDay
         let (y, m, d) = civil(fromDays: days)
         let hour = msOfDay / 3_600_000; msOfDay %= 3_600_000
         let minute = msOfDay / 60_000; msOfDay %= 60_000
@@ -74,7 +82,9 @@ public enum TransitDate {
         }
         var yearDigits = 0
         while i + yearDigits < n, b[i + yearDigits] >= 0x30, b[i + yearDigits] <= 0x39 { yearDigits += 1 }
-        guard yearDigits >= 4, var year = digits(yearDigits) else { return nil }
+        // Twelve digits can't overflow here; years that large overflow the
+        // milliseconds below, which is checked.
+        guard yearDigits >= 4, yearDigits <= 12, var year = digits(yearDigits) else { return nil }
         if negativeYear { year = -year }
         guard expect(UInt8(ascii: "-")), let month = digits(2), (1...12).contains(month),
               expect(UInt8(ascii: "-")), let day = digits(2), (1...31).contains(day)
@@ -120,7 +130,9 @@ public enum TransitDate {
             }
         }
         guard i == n else { return nil }
-        return days(fromCivil: year, month, day) * 86_400_000 + ms
+        let (dayMillis, o1) = days(fromCivil: year, month, day).multipliedReportingOverflow(by: 86_400_000)
+        let (total, o2) = dayMillis.addingReportingOverflow(ms)
+        return o1 || o2 ? nil : total
     }
 
     // Howard Hinnant's algorithms: http://howardhinnant.github.io/date_algorithms.html
