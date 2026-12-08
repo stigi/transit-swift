@@ -22,6 +22,10 @@ jobs:
         run: swift build --build-tests
       - name: Test
         run: swift test --skip-build --filter TransitTests
+      - name: Build in the Swift 6 language mode
+        run: swift build --build-path .build-swift6 -Xswiftc -swift-version -Xswiftc 6
+      - name: Build a Swift 6 client
+        run: swift build --package-path Swift6Client
 
   apple-platforms:
     name: Apple platforms
@@ -61,6 +65,9 @@ jobs:
         run: swift build --build-tests
       - name: Test
         run: swift test --skip-build --filter TransitTests
+      - name: Build a Swift 6 client
+        if: matrix.swift != '5.9'
+        run: swift build --package-path Swift6Client
 
   verify:
     name: transit-format verifier

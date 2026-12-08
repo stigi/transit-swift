@@ -27,9 +27,9 @@ import Foundation
 /// The properties of a struct or class become the keys of a map, written
 /// according to ``keyEncodingStrategy``. The keys of a `Dictionary` are data,
 /// not names, and are written as values: `[String: Int]` gets string keys.
-public struct TransitEncoder {
+public struct TransitEncoder: Sendable {
     /// How the coding keys of structs and classes are written.
-    public enum KeyEncodingStrategy {
+    public enum KeyEncodingStrategy: Sendable {
         /// As keywords with the property name: `:dueDate`. The default.
         case keyword
         /// As keywords in kebab case, as is usual in Clojure: `:due-date`.
@@ -45,13 +45,13 @@ public struct TransitEncoder {
     /// Passed on to ``TransitWriter/validatesNames``.
     public var validatesNames: Bool
     /// Available to `encode(to:)` implementations as `encoder.userInfo`.
-    public var userInfo: [CodingUserInfoKey: Any]
+    public var userInfo: [CodingUserInfoKey: any Sendable]
 
     public init(
         format: TransitFormat = .json,
         keyEncodingStrategy: KeyEncodingStrategy = .keyword,
         validatesNames: Bool = false,
-        userInfo: [CodingUserInfoKey: Any] = [:]
+        userInfo: [CodingUserInfoKey: any Sendable] = [:]
     ) {
         self.format = format
         self.keyEncodingStrategy = keyEncodingStrategy
@@ -100,9 +100,9 @@ public struct TransitEncoder {
 /// - Arrays accept lists and sets; integers accept big integers and doubles
 ///   that fit exactly; floating-point numbers accept integers and big decimals.
 /// - `UUID` and `URL` accept strings.
-public struct TransitDecoder {
+public struct TransitDecoder: Sendable {
     /// How the coding keys of structs and classes are found in a map.
-    public enum KeyDecodingStrategy {
+    public enum KeyDecodingStrategy: Sendable {
         /// Under a keyword or a string with the property name: `:dueDate` or `"dueDate"`. The default.
         case automatic
         /// Under a keyword or a string with the name in kebab case: `:due-date` or `"due-date"`.
@@ -116,13 +116,13 @@ public struct TransitDecoder {
     /// Passed on to ``TransitReader/validatesNames``.
     public var validatesNames: Bool
     /// Available to `init(from:)` implementations as `decoder.userInfo`.
-    public var userInfo: [CodingUserInfoKey: Any]
+    public var userInfo: [CodingUserInfoKey: any Sendable]
 
     public init(
         format: TransitFormat = .json,
         keyDecodingStrategy: KeyDecodingStrategy = .automatic,
         validatesNames: Bool = false,
-        userInfo: [CodingUserInfoKey: Any] = [:]
+        userInfo: [CodingUserInfoKey: any Sendable] = [:]
     ) {
         self.format = format
         self.keyDecodingStrategy = keyDecodingStrategy
@@ -188,7 +188,11 @@ struct TransitCodingKey: CodingKey {
 /// A coding path as a linked list. Building it costs one small allocation
 /// per nested struct or collection; it becomes an array only when someone
 /// asks for `codingPath`, which is rare outside of errors.
-final class CodingPathNode {
+///
+/// Nodes are immutable. Only `root`, which holds no key, is shared between
+/// coders, so it is safe to share across threads although `CodingKey` is not
+/// `Sendable`.
+final class CodingPathNode: @unchecked Sendable {
     let parent: CodingPathNode?
     let key: CodingKey?
 

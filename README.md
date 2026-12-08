@@ -120,6 +120,7 @@ let todo = try TransitDecoder(keyDecodingStrategy: .kebabCase).decode(Todo.self,
 - `encode(_:)` writes straight to bytes, in the order `encode(to:)` encodes
   properties, so a struct always produces the same output.
   `encodeToTransitValue(_:)` returns a `TransitValue` instead.
+- `userInfo` values must be `Sendable`, as in Foundation's recent coders.
 
 ### Extension types
 
@@ -166,8 +167,9 @@ so you can read values from a socket as they arrive.
   512). Sizes declared in MessagePack headers are checked against the input
   before memory is reserved. Malformed input throws `TransitError` and never
   crashes, which the fuzz test checks on thousands of corrupted encodings.
-- **Thread-safe.** Readers and writers are immutable value types. Each
-  top-level value gets a fresh cache.
+- **Thread-safe.** Readers, writers and the Codable coders are immutable
+  value types, and every public type is `Sendable`, so they can be shared
+  in Swift 6 code. Each top-level value gets a fresh cache.
 
 ## Tests
 
