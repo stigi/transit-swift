@@ -72,6 +72,22 @@ jobs:
         if: matrix.swift != '5.9'
         run: swift build --package-path Swift6Client
 
+  fuzz:
+    name: Fuzz (Linux)
+    runs-on: ubuntu-latest
+    container: swift:latest
+    steps:
+      - uses: actions/checkout@v7
+      # A short run on every push; run bin/fuzz longer locally.
+      - name: Fuzz the readers and the Codable decoder for three minutes
+        run: bin/fuzz 180
+      - name: Keep failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-failures
+          path: .fuzz/crash-*
+
   verify:
     name: transit-format verifier
     runs-on: ubuntu-latest
@@ -102,7 +118,7 @@ jobs:
     name: GitHub release
     # A pushed version tag becomes a release once every check above passes.
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test-macos, apple-platforms, test-linux, verify]
+    needs: [test-macos, apple-platforms, test-linux, fuzz, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Fuzzes the readers and the Codable decoder with libFuzzer.
+#
+#   bin/fuzz [seconds] [libFuzzer options...]
+#
+# Needs a swift.org toolchain on Linux: Xcode's toolchain has no libFuzzer
+# runtime. On a Mac, run it in Docker:
+#
+#   docker run --rm -v "$PWD":/src -w /src swift:latest bin/fuzz 300
+#
+# The corpus starts from the exemplars and past findings (Fuzz/regressions)
+# and grows in .fuzz/corpus. Failing inputs are written to .fuzz/; add them
+# to Fuzz/regressions once fixed.
+set -e
+cd "$(dirname "$0")/.."
+seconds="${1:-60}"
+shift || true
+mkdir -p .fuzz/corpus .fuzz/seeds
+cp Tests/Exemplars/simple/*.json Tests/Exemplars/simple/*.mp Fuzz/regressions/* .fuzz/seeds/
+swiftc -O -sanitize=fuzzer,address -parse-as-library -module-name Transit \
+  Sources/Transit/*.swift Fuzz/FuzzTransit.swift -o .fuzz/fuzz-transit
+# Swift's crash backtracer can hang under the address sanitizer, which
+# reports crashes itself.
+export SWIFT_BACKTRACE=enable=no
+exec .fuzz/fuzz-transit .fuzz/corpus .fuzz/seeds \
+  -max_total_time="$seconds" -max_len=4096 -timeout=10 -artifact_prefix=.fuzz/ -print_final_stats=1 "$@"
