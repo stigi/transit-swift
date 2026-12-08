@@ -141,6 +141,7 @@ jobs:
               git tag -l --format='%(contents:body)' "$TAG" > notes.md
             fi
             flags=""
-            case "$TAG" in 0.*|v0.*|*-*) flags="--prerelease" ;; esac
+            # Only tags like 0.3.0-beta.1 are pre-releases; 0.x versions are releases.
+            case "$TAG" in *-*) flags="--prerelease" ;; esac
             gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag $flags
           fi
