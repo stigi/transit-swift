@@ -15,7 +15,7 @@ Add the package to `Package.swift` (Swift 5.9 or later):
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/stigi/transit-swift.git", from: "0.1.0"),
+    .package(url: "https://github.com/stigi/transit-swift.git", from: "0.2.0"),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
@@ -298,6 +298,10 @@ Sources/transit-roundtrip  stdin→stdout roundtrip tool for bin/verify
 Fuzz/                      libFuzzer target for bin/fuzz, and past findings
 Tests/Exemplars            copy of transit-format's examples/0.8
 ```
+
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
