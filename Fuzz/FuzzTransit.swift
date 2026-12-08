@@ -35,13 +35,8 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
     let data = Data(bytes: start, count: count)
     for format in [TransitFormat.json, .msgpack] {
         let read = try? TransitReader(format: format, maxDepth: 64).read(data)
-        let decoded = try? TransitDecoder(format: format).decode(TransitValue.self, from: data)
-        if read != decoded {
-            // A difference in nesting depth limits is expected: the decoder
-            // uses the default limit.
-            let deep = (try? TransitReader(format: format).read(data)) == decoded
-            check(deep, "\(format): reader \(String(describing: read)) but decoder \(String(describing: decoded))")
-        }
+        let decoded = try? TransitDecoder(format: format, maxDepth: 64).decode(TransitValue.self, from: data)
+        check(read == decoded, "\(format): reader \(String(describing: read)) but decoder \(String(describing: decoded))")
         if let read {
             for out in TransitFormat.allCases {
                 guard let written = try? TransitWriter(format: out).write(read) else {

@@ -177,9 +177,12 @@ so you can read values from a socket as they arrive.
   map keys are written natively. For every exemplar without unordered
   collections, the output is byte-for-byte what transit-java writes.
 - **Safe on hostile input.** Nesting depth is limited (`maxDepth`, default
-  512). Sizes declared in MessagePack headers are checked against the input
-  before memory is reserved. Malformed input throws `TransitError` and never
-  crashes, which the fuzz test checks on thousands of corrupted encodings.
+  512 for `TransitReader` and 256 for `TransitDecoder`, whose recursive
+  `init(from:)` calls need more stack), so optimized builds stay within the
+  512 KB stacks of Dispatch threads. Sizes declared in MessagePack headers are
+  checked against the input before memory is reserved. Malformed input throws
+  `TransitError` and never crashes: a test corrupts thousands of encodings, and
+  `bin/fuzz` runs libFuzzer on the readers and the decoder.
 - **Thread-safe.** Readers, writers and the Codable coders are immutable
   value types, and every public type is `Sendable`, so they can be shared
   in Swift 6 code. Each top-level value gets a fresh cache.
@@ -191,9 +194,10 @@ swift test                                                      # everything (de
 swift test --filter TransitTests                                # functional tests only
 swift test -c release --filter TransitPerformanceTests          # performance, optimized
 bin/verify                                                      # transit-format's verifier
+docker run --rm -v "$PWD":/src -w /src swift:latest bin/fuzz 300  # libFuzzer, 5 minutes
 ```
 
-`Tests/TransitTests` contains 170 tests:
+`Tests/TransitTests` contains 173 tests:
 
 - **Exemplars** (`ExemplarTests`): all 67 files from `transit-format/examples/0.8/simple` in all three encodings,
   checked against values rebuilt independently from `exemplar.clj`. Also roundtrip,
@@ -225,10 +229,15 @@ the same way the official libraries are tested. It needs `../transit-format`
 and the Clojure CLI, but not Maven. Current result: every exemplar, every
 corner case and 300 generated forms roundtrip in json, json-verbose and msgpack.
 
+`bin/fuzz` checks more than crashes: whatever the reader accepts must
+roundtrip in every format, and `TransitDecoder` must accept exactly what
+`TransitReader` does, with the same value. It found two bugs before 0.2.0;
+their inputs seed the corpus in `Fuzz/regressions`.
+
 CI runs the functional tests on macOS, the iOS simulator and Linux (Swift 5.9,
 6.0 and the latest release), builds for iOS, tvOS, watchOS (including 32-bit
-arm64_32) and visionOS, and runs `bin/verify`, which fails the build on any
-failed roundtrip.
+arm64_32) and visionOS, builds the documentation, fuzzes for three minutes,
+and runs `bin/verify`, which fails the build on any failed roundtrip.
 
 ### Performance
 
@@ -286,6 +295,7 @@ Sources/Transit/
   StreamingEncoder.swift   TransitEncoder.encode writing straight to bytes
   Decoding.swift           TransitDecoder.decode reading from a token tape
 Sources/transit-roundtrip  stdin→stdout roundtrip tool for bin/verify
+Fuzz/                      libFuzzer target for bin/fuzz, and past findings
 Tests/Exemplars            copy of transit-format's examples/0.8
 ```
 

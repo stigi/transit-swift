@@ -115,6 +115,13 @@ public struct TransitDecoder: Sendable {
     public var keyDecodingStrategy: KeyDecodingStrategy
     /// Passed on to ``TransitReader/validatesNames``.
     public var validatesNames: Bool
+    /// Deepest nesting of arrays and maps accepted in the input.
+    ///
+    /// Decoding a nested value calls `init(from:)` recursively, which takes
+    /// far more stack per level than reading does. The default of 256 keeps
+    /// recursive types decodable from hostile input on threads with 512 KB
+    /// stacks, such as Dispatch's, in optimized builds.
+    public var maxDepth: Int
     /// Available to `init(from:)` implementations as `decoder.userInfo`.
     public var userInfo: [CodingUserInfoKey: any Sendable]
 
@@ -122,11 +129,13 @@ public struct TransitDecoder: Sendable {
         format: TransitFormat = .json,
         keyDecodingStrategy: KeyDecodingStrategy = .automatic,
         validatesNames: Bool = false,
+        maxDepth: Int = 256,
         userInfo: [CodingUserInfoKey: any Sendable] = [:]
     ) {
         self.format = format
         self.keyDecodingStrategy = keyDecodingStrategy
         self.validatesNames = validatesNames
+        self.maxDepth = maxDepth
         self.userInfo = userInfo
     }
 
@@ -135,7 +144,7 @@ public struct TransitDecoder: Sendable {
     /// Decodes straight from the input: no ``TransitValue`` tree is built.
     public func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         let tape = Tape(capacity: data.count / 8)
-        try TransitReader(format: format, validatesNames: validatesNames).read(data, into: tape)
+        try TransitReader(format: format, maxDepth: maxDepth, validatesNames: validatesNames).read(data, into: tape)
         return try decode(type, from: tape)
     }
 

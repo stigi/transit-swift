@@ -696,6 +696,19 @@ final class TapeDecoderTests: XCTestCase {
         XCTAssertEqual(bag, Bag(list: [1, 2], set: ["a", "b"], cmap: [[1, 2]: "x", []: "y"], quoted: 5, nestedSets: [[1], []]))
     }
 
+    func testNestingIsLimited() throws {
+        final class Node: Decodable { var next: [Node]? }
+        func nested(_ levels: Int) -> Data {
+            Data((String(repeating: #"["^ ","~:next",["#, count: levels) + "]]" + String(repeating: "]]", count: levels - 1)).utf8)
+        }
+        // Two levels per node: the map and the array.
+        XCTAssertNoThrow(try TransitDecoder().decode(Node.self, from: nested(127)))
+        XCTAssertThrowsError(try TransitDecoder().decode(Node.self, from: nested(129))) { error in
+            XCTAssertEqual(error as? TransitError, .nestingTooDeep(limit: 256))
+        }
+        XCTAssertNoThrow(try TransitDecoder(maxDepth: 300).decode(Node.self, from: nested(129)))
+    }
+
     func testSuperDecoderForMissingKeyIsNull() throws {
         struct S: Decodable {
             var isNull: Bool

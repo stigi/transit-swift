@@ -58,7 +58,9 @@ append the next bytes from the network and try again.
 ### Untrusted input
 
 Malformed input throws a ``TransitError``; it never crashes the reader.
-Nesting is limited to ``TransitReader/maxDepth`` levels, and sizes declared
-in MessagePack headers are checked against the input before memory is
-reserved. Set ``TransitReader/validatesNames`` to reject keywords and
+Nesting is limited to ``TransitReader/maxDepth`` levels (512 by default)
+and ``TransitDecoder/maxDepth`` levels (256), which keeps the recursion
+within the 512 KB stack of a Dispatch thread in optimized builds. Sizes
+declared in MessagePack headers are checked against the input before
+memory is reserved. Set ``TransitReader/validatesNames`` to reject keywords and
 symbols that break the EDN rules.
