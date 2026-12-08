@@ -125,9 +125,20 @@ struct Marshaler<E: Emitter> {
     private static func isScalar(_ v: TransitValue) -> Bool {
         switch v {
         case .array, .map, .list, .set, .link, .ratio: return false
-        case let .tagged(t): return t.tag.count == 1
+        case let .tagged(t): return hasStringForm(t)
         default: return true
         }
+    }
+
+    /// Whether a tagged value is written in string form, `"~" + tag + rep`:
+    /// when the tag is one Unicode scalar, which is what a reader takes as
+    /// the tag, and the rep is a string. Tags that would read back as an
+    /// escape (`~~`, `~^`, `` ~` ``) or a tag marker (`~#`) use the array form.
+    static func hasStringForm(_ t: TaggedValue) -> Bool {
+        guard case .string = t.rep else { return false }
+        var scalars = t.tag.unicodeScalars.makeIterator()
+        guard let only = scalars.next(), scalars.next() == nil else { return false }
+        return only != "~" && only != "^" && only != "`" && only != "#"
     }
 
     /// Whether a value can be a key in a map written as a JSON object /
@@ -136,8 +147,7 @@ struct Marshaler<E: Emitter> {
         switch v {
         case .array, .map, .list, .set, .link, .ratio: return false
         case let .tagged(t):
-            if t.tag.count == 1, case .string = t.rep { return true }
-            return false
+            return hasStringForm(t)
         default: return true
         }
     }
@@ -254,7 +264,7 @@ struct Marshaler<E: Emitter> {
 
         case let .tagged(t):
             guard !t.tag.isEmpty else { throw TransitError.invalidTag(t.tag) }
-            if t.tag.count == 1, case let .string(s) = t.rep {
+            if Self.hasStringForm(t), case let .string(s) = t.rep {
                 emitString("~" + t.tag + s, asMapKey: asMapKey)
             } else if asMapKey {
                 throw TransitError.unencodableMapKey(value.description)

@@ -209,6 +209,20 @@ final class WriterTests: XCTestCase {
         XCTAssertEqual(TransitFormat.msgpack.mimeType, "application/transit+msgpack")
     }
 
+    func testTaggedValuesWhoseStringFormWouldReadBackDifferently() throws {
+        // Found by fuzzing: "~~x" reads back as the string "~x", and a tag of
+        // one Character but two Unicode scalars reads back as a different tag.
+        for tag in ["~", "^", "`", "#", "🇩🇪", "é\u{301}", "X", "é"] {
+            let value = TransitValue.tagged(TaggedValue(tag: tag, rep: "rep"))
+            for format in TransitFormat.allCases {
+                let back = try TransitReader(format: format).read(TransitWriter(format: format).write([value]))
+                XCTAssertEqual(back, [value], "\(tag) in \(format)")
+            }
+        }
+        XCTAssertEqual(try TransitWriter().writeString([.tagged(TaggedValue(tag: "~", rep: "x"))]), #"[["~#~","x"]]"#)
+        XCTAssertEqual(try TransitWriter().writeString([.tagged(TaggedValue(tag: "X", rep: "x"))]), #"["~Xx"]"#)
+    }
+
     func testFormatNamesMatchTheSpecification() {
         XCTAssertEqual(TransitFormat.allCases.map(\.rawValue), ["json", "json-verbose", "msgpack"])
         XCTAssertEqual(TransitFormat(rawValue: "json-verbose"), .jsonVerbose)

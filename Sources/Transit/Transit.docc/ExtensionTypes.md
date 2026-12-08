@@ -41,5 +41,7 @@ let reader = TransitReader(handlers: ["point": { rep in
 }])
 ```
 
-A tag of one character with a string representation is written in string
-form, `"~Xrep"`. Any other tag is written as `["~#tag", rep]`.
+A tag of one Unicode scalar with a string representation is written in
+string form, `"~Xrep"`, unless the tag is `~`, `^`, `` ` `` or `#`, which
+would read back as something else. Any other tag is written as
+`["~#tag", rep]`.
